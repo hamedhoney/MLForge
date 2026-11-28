@@ -1,0 +1,68 @@
+name: MLForge - Monitoring Rules Validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/mlforge/monitoring/rules.py"
+      - "src/mlforge/monitoring/alert_schemas.py"
+      - "tests/test_monitoring_rules.py"
+      - ".github/workflows/monitoring-rules.yml"
+  pull_request:
+    paths:
+      - "src/mlforge/monitoring/rules.py"
+      - "src/mlforge/monitoring/alert_schemas.py"
+      - "tests/test_monitoring_rules.py"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate monitoring rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Ruff lint
+        run: uv run --locked ruff check .
+
+      - name: Ruff formatting
+        run: uv run --locked ruff format --check .
+
+      - name: Run monitoring rule tests
+        run: |
+          uv run --locked pytest \
+            tests/test_monitoring_rules.py \
+            -v
+
+      - name: Summarize
+        if: success()
+        run: |
+          {
+            echo "## MLForge Monitoring Rules"
+            echo ""
+            echo "| Check | Result |"
+            echo "|---|---|"
+            echo "| Monitoring rules | Passed |"
+            echo "| Threshold validation | Passed |"
+            echo "| Sample-size safeguards | Passed |"
+            echo "| Ruff | Passed |"
+            echo "| Production changes | None |"
+          } >> "$GITHUB_STEP_SUMMARY"
