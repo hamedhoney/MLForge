@@ -1,0 +1,101 @@
+name: MLForge - Historical Deployment Backfill
+
+on:
+  workflow_dispatch:
+    inputs:
+      promotion_run_id:
+        description: "Original successful promotion run ID"
+        required: true
+        default: "46180672914"
+        type: string
+      model_version:
+        description: "Published model version"
+        required: true
+        default: "v0.4.4"
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  backfill:
+    name: Validate historical deployment evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    environment:
+      name: production
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Retrieve historical evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.promotion_run_id }}
+          VERSION: ${{ inputs.model_version }}
+        run: |
+          set -euo pipefail
+
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+
+          gh run view "$RUN_ID" \
+            --repo "$GITHUB_REPOSITORY" \
+            --json conclusion,workflowName,event,headBranch,headSha \
+            > promotion-run.json
+
+          mkdir -p historical-release
+
+          gh release download "$VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern model_manifest.json \
+            --dir historical-release
+
+      - name: Preview historical audit
+        env:
+          RUN_ID: ${{ inputs.promotion_run_id }}
+          VERSION: ${{ inputs.model_version }}
+        run: |
+          set -euo pipefail
+
+          test "$(jq -r '.release_version' \
+            historical-release/model_manifest.json)" = "$VERSION"
+
+          uv run --locked python \
+            -m mlforge.registry.historical_backfill \
+            --run-id "$RUN_ID" \
+            --manifest historical-release/model_manifest.json \
+            --run-json promotion-run.json
+
+      - name: Summarize
+        env:
+          RUN_ID: ${{ inputs.promotion_run_id }}
+          VERSION: ${{ inputs.model_version }}
+        run: |
+          {
+            echo "## MLForge Historical Backfill Preview"
+            echo ""
+            echo "| Property | Value |"
+            echo "|---|---|"
+            echo "| Model | $VERSION |"
+            echo "| Promotion run | $RUN_ID |"
+            echo "| Historical evidence | Preliminary validation |"
+            echo "| Neon writes | None |"
+            echo "| Render deployment | None |"
+            echo ""
+            echo "A separate evidence-verification step is required before insertion."
+          } >> "$GITHUB_STEP_SUMMARY"
