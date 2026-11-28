@@ -1,0 +1,76 @@
+name: MLForge - Monitoring Incident Lifecycle
+
+on:
+  issues:
+    types:
+      - opened
+      - closed
+      - reopened
+      - labeled
+      - unlabeled
+
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: mlforge-incident-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Persist incident lifecycle
+    if: >-
+      ${{
+        github.event.issue.user.login == 'github-actions[bot]' &&
+        !contains(github.event.issue, 'pull_request')
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout trusted repository code
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Persist incident event
+        env:
+          MLFORGE_INCIDENT_DATABASE_URL: ${{ secrets.MLFORGE_INCIDENT_DATABASE_URL }}
+          DELIVERY_ID: ${{ github.event.issue.node_id }}-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          test -n "$MLFORGE_INCIDENT_DATABASE_URL"
+
+          uv run --locked python \
+            -m mlforge.monitoring.incident_manager \
+            --event "$GITHUB_EVENT_PATH" \
+            --repository "$GITHUB_REPOSITORY" \
+            --delivery-id "$DELIVERY_ID"
+
+      - name: Summarize
+        if: success()
+        run: |
+          {
+            echo "## MLForge Incident Lifecycle"
+            echo ""
+            echo "| Property | Value |"
+            echo "|---|---|"
+            echo "| Issue | ${{ github.event.issue.number }} |"
+            echo "| Action | ${{ github.event.action }} |"
+            echo "| Neon audit | Recorded |"
+            echo "| Production changes | None |"
+          } >> "$GITHUB_STEP_SUMMARY"
