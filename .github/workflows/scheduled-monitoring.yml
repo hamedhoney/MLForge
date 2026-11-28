@@ -1,4 +1,3 @@
-
 name: MLForge - Scheduled Production Monitoring
 
 on:
@@ -15,13 +14,14 @@ concurrency:
 
 jobs:
   monitor:
-    name: Evaluate production monitoring rules
+    name: Evaluate and persist production monitoring
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
     env:
       API_URL: https://mlforge-api-xhej.onrender.com
       MONITORING_TOKEN: ${{ secrets.MLFORGE_MONITORING_TOKEN }}
+      MLFORGE_AUDIT_DATABASE_URL: ${{ secrets.MLFORGE_AUDIT_DATABASE_URL }}
 
     steps:
       - name: Checkout repository
@@ -46,6 +46,22 @@ jobs:
             -m mlforge.monitoring.scheduled_check \
             --output monitoring-report.json
 
+      - name: Persist evaluation and alerts
+        env:
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          test -n "$MLFORGE_AUDIT_DATABASE_URL" || {
+            echo "::error::Missing MLFORGE_AUDIT_DATABASE_URL"
+            exit 1
+          }
+
+          uv run --locked python \
+            -m mlforge.monitoring.persist_alerts \
+            --report monitoring-report.json \
+            --run-id "$GITHUB_RUN_ID"
+
       - name: Upload monitoring report
         if: always()
         uses: actions/upload-artifact@v4
@@ -58,10 +74,9 @@ jobs:
       - name: Summarize monitoring
         if: success()
         run: |
-          set -euo pipefail
-
           python - <<'PY'
           import json
+          import os
           from pathlib import Path
 
           report = json.loads(
@@ -71,20 +86,18 @@ jobs:
           )
 
           with open(
-              __import__("os").environ["GITHUB_STEP_SUMMARY"],
+              os.environ["GITHUB_STEP_SUMMARY"],
               "a",
               encoding="utf-8",
           ) as output:
-              output.write(
-                  "## MLForge Scheduled Monitoring\n\n"
-              )
+              output.write("\n## MLForge Scheduled Monitoring\n\n")
               output.write("| Property | Value |\n")
               output.write("|---|---|\n")
               output.write(
                   f"| Model | {report['model_version']} |\n"
               )
               output.write(
-                  f"| Sample count | {report['sample_count']} |\n"
+                  f"| Samples | {report['sample_count']} |\n"
               )
               output.write(
                   f"| Alerts | {report['alert_count']} |\n"
@@ -94,10 +107,7 @@ jobs:
                   f"{len(report['skipped_rules'])} |\n"
               )
               output.write(
-                  "| Observation window | "
-                  "Previous completed UTC day |\n"
+                  "| Observation | Previous completed UTC day |\n"
               )
-              output.write(
-                  "| Production changes | None |\n"
-              )
+              output.write("| Render changes | None |\n")
           PY
