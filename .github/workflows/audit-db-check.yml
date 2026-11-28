@@ -1,0 +1,86 @@
+name: MLForge - Audit Database Check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Verify audit database access
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    environment:
+      name: production
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Verify audit database connectivity
+        env:
+          MLFORGE_AUDIT_DATABASE_URL: ${{ secrets.MLFORGE_AUDIT_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+
+          uv run --locked python - <<'PY'
+          from sqlalchemy import inspect, text
+
+          from mlforge.registry.deployment_audit_cli import database_url
+          from mlforge.registry.deployment_audit import DeploymentAuditStore
+
+          store = DeploymentAuditStore(database_url())
+
+          try:
+              with store.engine.connect() as connection:
+                  connection.execute(text("SELECT 1"))
+
+              inspector = inspect(store.engine)
+
+              required = {
+                  "model_deployment_audit",
+                  "model_deployment_audit_events",
+              }
+
+              existing = set(inspector.get_table_names())
+
+              missing = required - existing
+
+              if missing:
+                  raise SystemExit(
+                      f"Missing audit tables: {sorted(missing)}"
+                  )
+
+              print("Neon connection: verified")
+              print("Audit tables: verified")
+              print("No database modifications performed")
+
+          finally:
+              store.close()
+          PY
+
+      - name: Summarize result
+        if: success()
+        run: |
+          {
+            echo "## MLForge Audit Database Check"
+            echo ""
+            echo "| Check | Result |"
+            echo "|---|---|"
+            echo "| Neon connection | Verified |"
+            echo "| Audit tables | Verified |"
+            echo "| Database modifications | None |"
+          } >> "$GITHUB_STEP_SUMMARY"
