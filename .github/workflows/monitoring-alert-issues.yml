@@ -1,0 +1,70 @@
+name: MLForge - Monitoring Alert Issues
+
+on:
+  workflow_run:
+    workflows:
+      - "MLForge - Scheduled Production Monitoring"
+    types:
+      - completed
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+concurrency:
+  group: mlforge-monitoring-alert-issues
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    name: Process critical monitoring alerts
+    if: >-
+      ${{
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name ==
+        github.repository
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout trusted default branch
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download monitoring report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p monitoring-artifact
+
+          gh run download "$RUN_ID" \
+            --repo "$GITHUB_REPOSITORY" \
+            --name mlforge-scheduled-monitoring \
+            --dir monitoring-artifact
+
+          test -s monitoring-artifact/monitoring-report.json
+
+      - name: Validate report and create issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+
+          python -m mlforge.monitoring.github_alert_issues \
+            --report monitoring-artifact/monitoring-report.json \
+            --repository "$GITHUB_REPOSITORY" \
+            --run-id "$RUN_ID"
