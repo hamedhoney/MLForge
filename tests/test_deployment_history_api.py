@@ -7,23 +7,44 @@ from mlforge.api.main import deployment_events, deployment_history
 
 
 class FakeStore:
-    """In-memory replacement for deployment audit storage."""
+    """In-memory deployment history reader."""
 
-    def history(self, limit=50):
-        return [
+    def __init__(self):
+        self.deployments = [
             {
                 "github_run_id": 123,
+                "model_version": "v0.4.4",
                 "status": "verified",
-            }
+                "record_source": "historical_backfill",
+            },
+            {
+                "github_run_id": 456,
+                "model_version": "v0.4.5",
+                "status": "verified",
+                "record_source": "live",
+            },
         ]
 
-    def events(self, run_id):
-        return [{"status": "approved"}] if run_id == 123 else []
+    def exists(self, github_run_id):
+        return any(row["github_run_id"] == github_run_id for row in self.deployments)
+
+    def history(self, limit=50):
+        return self.deployments[:limit]
+
+    def events(self, github_run_id):
+        if github_run_id == 456:
+            return [
+                {"status": "approved"},
+                {"status": "deploying"},
+                {"status": "verified"},
+            ]
+
+        return []
 
 
 @pytest.fixture
 def mock_request():
-    """Create a mock FastAPI request with audit storage."""
+    """Provide an isolated mock request."""
     return SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(deployment_audit_store=FakeStore()))
     )
@@ -49,11 +70,52 @@ def test_history_returns_audits(monkeypatch, mock_request):
         x_monitoring_token="secret",
     )
 
-    assert result["deployments"][0]["status"] == "verified"
-    assert result["deployments"][0]["github_run_id"] == 123
+    assert result["source"] == "persistent_database"
+    assert len(result["deployments"]) == 2
+    assert result["deployments"][0]["record_source"] == "historical_backfill"
 
 
-def test_events_not_found(monkeypatch, mock_request):
+def test_historical_deployment_returns_empty_events(
+    monkeypatch,
+    mock_request,
+):
+    monkeypatch.setenv("MLFORGE_MONITORING_TOKEN", "secret")
+
+    result = deployment_events(
+        123,
+        mock_request,
+        x_monitoring_token="secret",
+    )
+
+    assert result == {
+        "github_run_id": 123,
+        "events": [],
+    }
+
+
+def test_live_deployment_returns_events(
+    monkeypatch,
+    mock_request,
+):
+    monkeypatch.setenv("MLFORGE_MONITORING_TOKEN", "secret")
+
+    result = deployment_events(
+        456,
+        mock_request,
+        x_monitoring_token="secret",
+    )
+
+    assert [event["status"] for event in result["events"]] == [
+        "approved",
+        "deploying",
+        "verified",
+    ]
+
+
+def test_unknown_deployment_returns_404(
+    monkeypatch,
+    mock_request,
+):
     monkeypatch.setenv("MLFORGE_MONITORING_TOKEN", "secret")
 
     with pytest.raises(HTTPException) as exc:
@@ -66,20 +128,23 @@ def test_events_not_found(monkeypatch, mock_request):
     assert exc.value.status_code == 404
 
 
-def test_events_return_successfully(monkeypatch, mock_request):
+def test_invalid_run_id_returns_422(
+    monkeypatch,
+    mock_request,
+):
     monkeypatch.setenv("MLFORGE_MONITORING_TOKEN", "secret")
 
-    result = deployment_events(
-        123,
-        mock_request,
-        x_monitoring_token="secret",
-    )
+    with pytest.raises(HTTPException) as exc:
+        deployment_events(
+            0,
+            mock_request,
+            x_monitoring_token="secret",
+        )
 
-    assert result["github_run_id"] == 123
-    assert result["events"] == [{"status": "approved"}]
+    assert exc.value.status_code == 422
 
 
-def test_history_rejects_invalid_limit(monkeypatch, mock_request):
+def test_invalid_history_limit(monkeypatch, mock_request):
     monkeypatch.setenv("MLFORGE_MONITORING_TOKEN", "secret")
 
     with pytest.raises(HTTPException) as exc:
@@ -101,6 +166,23 @@ def test_history_unavailable_without_storage(
 
     with pytest.raises(HTTPException) as exc:
         deployment_history(
+            mock_request,
+            x_monitoring_token="secret",
+        )
+
+    assert exc.value.status_code == 503
+
+
+def test_events_unavailable_without_storage(
+    monkeypatch,
+    mock_request,
+):
+    monkeypatch.setenv("MLFORGE_MONITORING_TOKEN", "secret")
+    mock_request.app.state.deployment_audit_store = None
+
+    with pytest.raises(HTTPException) as exc:
+        deployment_events(
+            123,
             mock_request,
             x_monitoring_token="secret",
         )

@@ -11,8 +11,31 @@ class DeploymentHistoryReader:
             pool_recycle=300,
         )
 
+    def exists(self, github_run_id: int) -> bool:
+        """Check whether a deployment audit exists."""
+        if type(github_run_id) is not int or github_run_id <= 0:
+            raise ValueError("Invalid GitHub run ID")
+
+        query = text(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM public.model_deployment_audit
+                WHERE github_run_id = :run_id
+            )
+            """
+        )
+
+        with self.engine.connect() as connection:
+            return bool(
+                connection.execute(
+                    query,
+                    {"run_id": github_run_id},
+                ).scalar_one()
+            )
+
     def history(self, limit: int = 50) -> list[dict]:
-        """Return deployment records with historical metadata."""
+        """Return deployments with historical metadata."""
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("limit must be between 1 and 100")
 
@@ -51,28 +74,27 @@ class DeploymentHistoryReader:
                 .all()
             )
 
-        return [
-            {
-                **dict(row),
-                "deployed_at": (
-                    row["deployed_at"].isoformat() if row["deployed_at"] else None
-                ),
-                "backfilled_at": (
-                    row["backfilled_at"].isoformat() if row["backfilled_at"] else None
-                ),
-                "evidence_verified_at": (
-                    row["evidence_verified_at"].isoformat()
-                    if row["evidence_verified_at"]
-                    else None
-                ),
-                "created_at": row["created_at"].isoformat(),
-                "updated_at": row["updated_at"].isoformat(),
-            }
-            for row in rows
-        ]
+        result = []
+
+        for row in rows:
+            item = dict(row)
+
+            for field in (
+                "deployed_at",
+                "backfilled_at",
+                "evidence_verified_at",
+                "created_at",
+                "updated_at",
+            ):
+                value = item.get(field)
+                item[field] = value.isoformat() if value is not None else None
+
+            result.append(item)
+
+        return result
 
     def events(self, github_run_id: int) -> list[dict]:
-        """Return recorded lifecycle events for a promotion."""
+        """Return recorded lifecycle events for a deployment."""
         if type(github_run_id) is not int or github_run_id <= 0:
             raise ValueError("Invalid GitHub run ID")
 

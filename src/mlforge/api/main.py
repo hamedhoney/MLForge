@@ -38,7 +38,7 @@ def get_database_url() -> str | None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize model, telemetry, and read-only audit history."""
+    """Initialize model, telemetry, and deployment history."""
     app.state.model_service = None
     app.state.model_error = None
     app.state.telemetry = InferenceTelemetry()
@@ -72,14 +72,10 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
-        telemetry_store = app.state.telemetry_store
-        audit_store = app.state.deployment_audit_store
-
-        if telemetry_store is not None:
-            telemetry_store.close()
-
-        if audit_store is not None:
-            audit_store.close()
+        for name in ("telemetry_store", "deployment_audit_store"):
+            store = getattr(app.state, name, None)
+            if store is not None:
+                store.close()
 
 
 app = FastAPI(
@@ -115,7 +111,7 @@ def get_model_version(service: ModelService) -> str:
 
 
 def require_monitoring_token(token: str | None) -> None:
-    """Authenticate requests to monitoring endpoints."""
+    """Authenticate monitoring requests."""
     expected = os.getenv("MLFORGE_MONITORING_TOKEN")
 
     if not expected:
@@ -139,7 +135,7 @@ def record_persistent_prediction(
     probability: float,
     prediction: int,
 ) -> None:
-    """Persist telemetry without interrupting model inference."""
+    """Persist telemetry without interrupting inference."""
     store = getattr(request.app.state, "telemetry_store", None)
 
     if store is None:
@@ -228,10 +224,7 @@ def model_info(request: Request):
     }
 
 
-@app.post(
-    "/predict",
-    response_model=PredictionResponse,
-)
+@app.post("/predict", response_model=PredictionResponse)
 def predict(
     customer: CustomerFeatures,
     request: Request,
@@ -347,7 +340,7 @@ def deployment_history(
     x_monitoring_token: str | None = Header(default=None),
     limit: int = 50,
 ):
-    """Return deployment history including historical provenance."""
+    """Return authenticated deployment history."""
     require_monitoring_token(x_monitoring_token)
 
     if not 1 <= limit <= 100:
@@ -389,7 +382,7 @@ def deployment_events(
     request: Request,
     x_monitoring_token: str | None = Header(default=None),
 ):
-    """Return authenticated deployment lifecycle events."""
+    """Return lifecycle events, including empty historical histories."""
     require_monitoring_token(x_monitoring_token)
 
     if run_id <= 0:
@@ -411,7 +404,16 @@ def deployment_events(
         )
 
     try:
+        if not store.exists(run_id):
+            raise HTTPException(
+                status_code=404,
+                detail="Deployment not found",
+            )
+
         events = store.events(run_id)
+
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(
             status_code=422,
@@ -423,12 +425,6 @@ def deployment_events(
             status_code=503,
             detail="Deployment events unavailable",
         ) from exc
-
-    if not events:
-        raise HTTPException(
-            status_code=404,
-            detail="No deployment events found",
-        )
 
     return {
         "github_run_id": run_id,
