@@ -8,6 +8,8 @@ import streamlit as st
 
 from api_client import (
     APIClientError,
+    get_deployment_events,
+    get_deployments,
     get_history,
     get_model_info,
     get_summary,
@@ -90,10 +92,11 @@ st.sidebar.markdown("[Model Releases](https://github.com/hamedhoney/MLForge/rele
 # ---------------------------------------------------------
 
 
-prediction_tab, monitoring_tab = st.tabs(
+prediction_tab, monitoring_tab, deployments_tab = st.tabs(
     [
         "Customer Churn Prediction",
         "Model Monitoring",
+        "Deployment History",
     ]
 )
 
@@ -633,6 +636,73 @@ with monitoring_tab:
         )
 
         st.caption(f"Report loading details: {exc}")
+
+
+# =========================================================
+# TAB 3: DEPLOYMENT HISTORY
+# =========================================================
+
+with deployments_tab:
+    st.header("Production Deployment History")
+    st.caption(
+        "Read-only Neon deployment audits. Older deployments may not appear "
+        "because auditing was enabled after the model was deployed."
+    )
+    st.metric("Currently serving", model_version)
+    if st.button("Refresh deployment history"):
+        st.rerun()
+
+    if not MONITORING_TOKEN:
+        st.warning("Configure MONITORING_TOKEN in Streamlit Secrets.")
+    else:
+        try:
+            deployment_response = get_deployments(API_URL, MONITORING_TOKEN, limit=50)
+            deployments = deployment_response["deployments"]
+            if not deployments:
+                st.info(
+                    "No audited deployments yet. Historical releases are not automatically backfilled."
+                )
+            else:
+                history_frame = pd.DataFrame(deployments)
+                display_columns = [
+                    "model_version",
+                    "previous_version",
+                    "status",
+                    "approved_by",
+                    "created_at",
+                    "github_run_id",
+                    "render_deployment_id",
+                ]
+                st.metric("Audited promotion attempts", len(deployments))
+                st.dataframe(
+                    history_frame[
+                        [c for c in display_columns if c in history_frame.columns]
+                    ],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+                st.subheader("Deployment lifecycle")
+                choices = {
+                    f"{row['model_version']} · Run {row['github_run_id']} · {row['status']}": int(
+                        row["github_run_id"]
+                    )
+                    for row in deployments
+                }
+                selected_label = st.selectbox("Select a deployment", list(choices))
+                selected_run = choices[selected_label]
+                st.markdown(
+                    f"[View GitHub Actions run](https://github.com/hamedhoney/MLForge/actions/runs/{selected_run})"
+                )
+                events = get_deployment_events(API_URL, MONITORING_TOKEN, selected_run)[
+                    "events"
+                ]
+                if events:
+                    event_frame = pd.DataFrame(events)
+                    st.dataframe(event_frame, use_container_width=True, hide_index=True)
+                else:
+                    st.info("No lifecycle events recorded for this run.")
+        except (APIClientError, KeyError, ValueError, TypeError) as exc:
+            st.warning(f"Deployment history unavailable: {exc}")
 
 
 # =========================================================

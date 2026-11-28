@@ -73,3 +73,31 @@ def get_history(
     if not isinstance(result, dict) or not isinstance(result.get("points"), list):
         raise APIClientError("Invalid monitoring history response")
     return result
+
+
+def get_deployments(base_url: str, token: str, limit: int = 50) -> dict:
+    """Retrieve deployment audits using monitoring authentication."""
+    if not token:
+        raise APIClientError("Monitoring token is required")
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+    result = _request(
+        base_url,
+        "/monitoring/deployments?" + urlencode({"limit": limit}),
+        token=token,
+    )
+    if not isinstance(result, dict) or not isinstance(result.get("deployments"), list):
+        raise APIClientError("Invalid deployment history response")
+    return result
+
+
+def get_deployment_events(base_url: str, token: str, run_id: int) -> dict:
+    """Retrieve lifecycle events for one deployment."""
+    if not token:
+        raise APIClientError("Monitoring token is required")
+    if type(run_id) is not int or run_id <= 0:
+        raise ValueError("Invalid GitHub run ID")
+    result = _request(base_url, f"/monitoring/deployments/{run_id}/events", token=token)
+    if not isinstance(result, dict) or not isinstance(result.get("events"), list):
+        raise APIClientError("Invalid deployment events response")
+    return result

@@ -14,6 +14,7 @@ from mlforge.api.schemas import (
 from mlforge.api.service import ModelService
 from mlforge.monitoring.storage import TelemetryStore
 from mlforge.monitoring.telemetry import InferenceTelemetry
+from mlforge.registry.deployment_audit import DeploymentAuditStore
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,7 @@ async def lifespan(app: FastAPI):
     app.state.model_error = None
     app.state.telemetry = InferenceTelemetry()
     app.state.telemetry_store = None
+    app.state.deployment_audit_store = None
 
     try:
         app.state.model_service = ModelService()
@@ -66,12 +68,25 @@ async def lifespan(app: FastAPI):
     else:
         logger.warning("DATABASE_URL not configured; using in-memory telemetry")
 
+    audit_url = os.getenv("MLFORGE_AUDIT_READ_DATABASE_URL")
+    if audit_url:
+        if audit_url.startswith("postgresql://"):
+            audit_url = audit_url.replace("postgresql://", "postgresql+psycopg://", 1)
+        try:
+            app.state.deployment_audit_store = DeploymentAuditStore(audit_url)
+            logger.info("Deployment audit history storage configured")
+        except Exception:
+            logger.exception("Could not configure deployment audit history")
+
     try:
         yield
     finally:
         store = app.state.telemetry_store
         if store is not None:
             store.close()
+        audit_store = app.state.deployment_audit_store
+        if audit_store is not None:
+            audit_store.close()
 
 
 app = FastAPI(
@@ -278,3 +293,66 @@ def monitoring_summary(
         "source": "process_memory",
         **collector.summary(),
     }
+
+
+def require_monitoring_token(token: str | None) -> None:
+    """Enforce the existing monitoring token on audit endpoints."""
+    expected = os.getenv("MLFORGE_MONITORING_TOKEN")
+    if not expected:
+        raise HTTPException(status_code=503, detail="Monitoring access not configured")
+    if not token or not secrets.compare_digest(token, expected):
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+
+@app.get("/monitoring/deployments")
+def deployment_history(
+    request: Request,
+    x_monitoring_token: str | None = Header(default=None),
+    limit: int = 50,
+):
+    """Return authenticated, read-only deployment audit history."""
+    require_monitoring_token(x_monitoring_token)
+    if not 1 <= limit <= 100:
+        raise HTTPException(status_code=422, detail="limit must be between 1 and 100")
+    store = getattr(request.app.state, "deployment_audit_store", None)
+    if store is None:
+        raise HTTPException(
+            status_code=503, detail="Deployment audit storage unavailable"
+        )
+    try:
+        return {
+            "source": "persistent_database",
+            "deployments": store.history(limit=limit),
+        }
+    except Exception as exc:
+        logger.exception("Failed to retrieve deployment history")
+        raise HTTPException(
+            status_code=503, detail="Deployment history unavailable"
+        ) from exc
+
+
+@app.get("/monitoring/deployments/{run_id}/events")
+def deployment_events(
+    run_id: int,
+    request: Request,
+    x_monitoring_token: str | None = Header(default=None),
+):
+    """Return authenticated audit events for a GitHub workflow run."""
+    require_monitoring_token(x_monitoring_token)
+    if run_id <= 0:
+        raise HTTPException(status_code=422, detail="Invalid run ID")
+    store = getattr(request.app.state, "deployment_audit_store", None)
+    if store is None:
+        raise HTTPException(
+            status_code=503, detail="Deployment audit storage unavailable"
+        )
+    try:
+        events = store.events(run_id)
+    except Exception as exc:
+        logger.exception("Failed to retrieve deployment events")
+        raise HTTPException(
+            status_code=503, detail="Deployment events unavailable"
+        ) from exc
+    if not events:
+        raise HTTPException(status_code=404, detail="No deployment events found")
+    return {"github_run_id": run_id, "events": events}
