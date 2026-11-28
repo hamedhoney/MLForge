@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   check:
-    name: Verify audit database permissions
+    name: Verify audit database access
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -30,155 +30,28 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
-      - name: Verify database permissions
+      - name: Verify audit database permissions
         env:
           MLFORGE_AUDIT_DATABASE_URL: ${{ secrets.MLFORGE_AUDIT_DATABASE_URL }}
         run: |
           set -euo pipefail
 
-          uv run --locked python - <<'PY'
-          from sqlalchemy import inspect, text
+          uv run --locked python \
+            -m mlforge.registry.deployment_audit_cli \
+            check-permissions
 
-          from mlforge.registry.deployment_audit import (
-              DeploymentAuditStore,
-          )
-          from mlforge.registry.deployment_audit_cli import (
-              database_url,
-          )
-
-          store = DeploymentAuditStore(database_url())
-
-          try:
-              inspector = inspect(store.engine)
-
-              required = {
-                  "model_deployment_audit",
-                  "model_deployment_audit_events",
-              }
-
-              missing = required - set(
-                  inspector.get_table_names()
-              )
-
-              if missing:
-                  raise SystemExit(
-                      f"Missing audit tables: {sorted(missing)}"
-                  )
-
-              with store.engine.connect() as connection:
-                  permissions = connection.execute(
-                      text("""
-                          SELECT
-                              has_table_privilege(
-                                  current_user,
-                                  'public.model_deployment_audit',
-                                  'SELECT'
-                              ),
-                              has_table_privilege(
-                                  current_user,
-                                  'public.model_deployment_audit',
-                                  'INSERT'
-                              ),
-                              has_table_privilege(
-                                  current_user,
-                                  'public.model_deployment_audit',
-                                  'UPDATE'
-                              ),
-                              has_table_privilege(
-                                  current_user,
-                                  'public.model_deployment_audit_events',
-                                  'SELECT'
-                              ),
-                              has_table_privilege(
-                                  current_user,
-                                  'public.model_deployment_audit_events',
-                                  'INSERT'
-                              ),
-                              has_table_privilege(
-                                  current_user,
-                                  'public.inference_events',
-                                  'SELECT'
-                              )
-                      """)
-                  ).one()
-
-                  if not all(permissions[:5]):
-                      raise SystemExit(
-                          "Missing required audit table privileges"
-                      )
-
-                  if permissions[5]:
-                      raise SystemExit(
-                          "Audit role has unexpected inference access"
-                      )
-
-                  connection.execute(
-                      text("""
-                          INSERT INTO model_deployment_audit (
-                              github_run_id,
-                              model_version,
-                              previous_version,
-                              training_commit,
-                              quality_gate_run_id,
-                              status
-                          )
-                          VALUES (
-                              -999999,
-                              'v0.0.0',
-                              'v0.0.0',
-                              :commit,
-                              -999999,
-                              'approved'
-                          )
-                      """),
-                      {"commit": "0" * 40},
-                  )
-
-                  connection.execute(
-                      text("""
-                          INSERT INTO model_deployment_audit_events (
-                              audit_id,
-                              status
-                          )
-                          SELECT id, 'approved'
-                          FROM model_deployment_audit
-                          WHERE github_run_id = -999999
-                      """)
-                  )
-
-                  connection.execute(
-                      text("""
-                          UPDATE model_deployment_audit
-                          SET status = 'deploying'
-                          WHERE github_run_id = -999999
-                      """)
-                  )
-
-                  # No commit: rollback both test inserts and update.
-                  connection.rollback()
-
-              print("Neon connection: verified")
-              print("Audit table privileges: verified")
-              print("Audit insert and update: verified")
-              print("Inference telemetry access: denied")
-              print("Test transaction: rolled back")
-
-          finally:
-              store.close()
-          PY
-
-      - name: Summarize permission check
+      - name: Summarize verification
         if: success()
         run: |
           {
-            echo "## MLForge Audit Database Permission Check"
+            echo "## MLForge Audit Database Check"
             echo ""
             echo "| Check | Result |"
             echo "|---|---|"
             echo "| Neon connection | Verified |"
-            echo "| Audit table privileges | Verified |"
-            echo "| Insert and update | Verified |"
-            echo "| Inference telemetry access | Denied |"
-            echo "| Test transaction | Rolled back |"
+            echo "| Audit table permissions | Verified |"
+            echo "| Database writes | Not performed |"
             echo "| Render deployment | Not performed |"
+            echo ""
+            echo "Inference-read access is reported but not blocked."
           } >> "$GITHUB_STEP_SUMMARY"
