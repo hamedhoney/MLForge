@@ -361,6 +361,55 @@ jobs:
       CHAMPION: ${{ needs.validate.outputs.champion }}
 
     steps:
+      - name: Checkout repository for audit integration
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install project dependencies
+        run: uv sync --locked
+
+      - name: Download and verify release manifest after approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          gh release download "$CANDIDATE" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir release \
+            --pattern model_manifest.json \
+            --pattern SHA256SUMS.txt
+          test -s release/model_manifest.json
+          test -s release/SHA256SUMS.txt
+          python - <<'PYVERIFY'
+          import json
+          import os
+          from pathlib import Path
+          manifest = json.loads(Path('release/model_manifest.json').read_text())
+          if manifest['release_version'] != os.environ['CANDIDATE']:
+              raise SystemExit('Release version changed after approval')
+          if manifest['promotion']['champion_version'] != os.environ['CHAMPION']:
+              raise SystemExit('Release champion changed after approval')
+          PYVERIFY
+
+      - name: Verify production reviewer and start audit
+        id: audit_start
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MLFORGE_AUDIT_DATABASE_URL: ${{ secrets.MLFORGE_AUDIT_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          uv run --locked python -m mlforge.registry.promotion_audit \
+            start --manifest release/model_manifest.json \
+            --run-id "$GITHUB_RUN_ID"
+
       - name: Validate credentials
         run: |
           set -euo pipefail
@@ -368,6 +417,8 @@ jobs:
           [[ "$RENDER_SERVICE_ID" =~ ^srv- ]]
 
       - name: Deploy and verify with rollback
+        id: render_deploy
+        continue-on-error: true
         run: |
           python - <<'PY'
           import json
@@ -666,6 +717,13 @@ jobs:
                   )
                   deploy_id = request_deployment()
 
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  key = (
+                      "candidate_deploy_id"
+                      if version == candidate
+                      else "rollback_deploy_id"
+                  )
+                  out.write(f"{key}={deploy_id}\n")
               wait_for_deploy(deploy_id)
               wait_for_model(version)
 
@@ -712,6 +770,9 @@ jobs:
               mutation_attempted = True
 
               deploy_id = deploy_version(candidate)
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  out.write(f"candidate_deploy_id={deploy_id}\n")
+                  out.write("outcome=verified\n")
 
               print(
                   "SUCCESS: production model verified:",
@@ -742,6 +803,9 @@ jobs:
                       rollback_id = deploy_version(
                           champion
                       )
+                      with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                          out.write(f"rollback_deploy_id={rollback_id}\n")
+                          out.write("outcome=rolled_back\n")
 
                       print(
                           "Rollback verified:",
@@ -755,6 +819,8 @@ jobs:
                       )
 
                   except Exception as rollback_error:
+                      with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                          out.write("outcome=rollback_failed\n")
                       raise SystemExit(
                           "CRITICAL: promotion failed and "
                           "rollback could not be verified"
@@ -765,6 +831,58 @@ jobs:
                   "if rollback verification succeeded"
               ) from error
           PY
+
+      - name: Persist deployment outcome to Neon
+        id: audit_finish
+        if: always() && steps.audit_start.outcome == 'success'
+        continue-on-error: true
+        env:
+          MLFORGE_AUDIT_DATABASE_URL: ${{ secrets.MLFORGE_AUDIT_DATABASE_URL }}
+          DEPLOY_RESULT: ${{ steps.render_deploy.outcome }}
+          DEPLOY_ID: ${{ steps.render_deploy.outputs.candidate_deploy_id }}
+          ROLLBACK_ID: ${{ steps.render_deploy.outputs.rollback_deploy_id }}
+          ROLLBACK_RESULT: ${{ steps.render_deploy.outputs.outcome }}
+        run: |
+          set -euo pipefail
+          audit() {
+            uv run --locked python -m mlforge.registry.promotion_audit \
+              record --run-id "$GITHUB_RUN_ID" "$@"
+          }
+          if [[ -n "$DEPLOY_ID" ]]; then
+            audit --status deploying --deployment-id "$DEPLOY_ID"
+          fi
+          if [[ "$DEPLOY_RESULT" == "success" ]]; then
+            if [[ -z "$DEPLOY_ID" ]]; then
+              echo "::error::Verified deployment lacks a Render deployment ID"
+              exit 1
+            fi
+            audit --status verified --deployment-id "$DEPLOY_ID"
+          else
+            audit --status failed
+            if [[ "$ROLLBACK_RESULT" == "rolled_back" || "$ROLLBACK_RESULT" == "rollback_failed" ]]; then
+              audit --status rollback_started
+              if [[ "$ROLLBACK_RESULT" == "rolled_back" ]]; then
+                audit --status rolled_back --deployment-id "$ROLLBACK_ID"
+              else
+                audit --status rollback_failed
+              fi
+            fi
+          fi
+
+      - name: Enforce deployment and audit results
+        if: always() && steps.audit_start.outcome == 'success'
+        env:
+          DEPLOY_RESULT: ${{ steps.render_deploy.outcome }}
+          AUDIT_RESULT: ${{ steps.audit_finish.outcome }}
+        run: |
+          if [[ "$AUDIT_RESULT" != "success" ]]; then
+            echo "::error::Deployment audit failed; inspect Neon. Do not assume rollback."
+            exit 1
+          fi
+          if [[ "$DEPLOY_RESULT" != "success" ]]; then
+            echo "::error::Render promotion failed; inspect rollback logs."
+            exit 1
+          fi
 
       - name: Summarize deployment
         if: success()
