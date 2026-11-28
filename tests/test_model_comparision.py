@@ -82,9 +82,7 @@ def test_percentile_single_value():
 
 
 def test_percentile_interpolation():
-    assert percentile([10.0, 20.0], 0.95) == pytest.approx(
-        19.5
-    )
+    assert percentile([10.0, 20.0], 0.95) == pytest.approx(19.5)
 
 
 def test_aggregate_version(populated_database):
@@ -122,13 +120,9 @@ def test_compare_models(populated_database):
     assert result["version_a"]["predictions"] == 2
     assert result["version_b"]["predictions"] == 2
 
-    assert result["difference_b_minus_a"][
-        "mean_latency_ms"
-    ] == pytest.approx(-5.0)
+    assert result["difference_b_minus_a"]["mean_latency_ms"] == pytest.approx(-5.0)
 
-    assert result["difference_b_minus_a"][
-        "mean_probability"
-    ] == pytest.approx(-0.1)
+    assert result["difference_b_minus_a"]["mean_probability"] == pytest.approx(-0.1)
 
     assert result["ground_truth_available"] is False
     assert result["comparable_population"] is False
@@ -146,9 +140,7 @@ def test_missing_version_returns_empty_metrics(populated_database):
     assert result["version_b"]["mean_latency_ms"] is None
     assert result["version_b"]["p95_latency_ms"] is None
 
-    assert result["difference_b_minus_a"][
-        "mean_latency_ms"
-    ] is None
+    assert result["difference_b_minus_a"]["mean_latency_ms"] is None
 
 
 @pytest.mark.parametrize(
