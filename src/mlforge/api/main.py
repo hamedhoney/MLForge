@@ -68,12 +68,11 @@ async def lifespan(app: FastAPI):
     else:
         logger.warning("DATABASE_URL not configured; using in-memory telemetry")
 
-    audit_url = os.getenv("MLFORGE_AUDIT_READ_DATABASE_URL")
-    if audit_url:
-        if audit_url.startswith("postgresql://"):
-            audit_url = audit_url.replace("postgresql://", "postgresql+psycopg://", 1)
+    # Reuse the existing Neon connection for read-only audit endpoints.
+    # Database schema is managed by migrations, not API startup.
+    if database_url:
         try:
-            app.state.deployment_audit_store = DeploymentAuditStore(audit_url)
+            app.state.deployment_audit_store = DeploymentAuditStore(database_url)
             logger.info("Deployment audit history storage configured")
         except Exception:
             logger.exception("Could not configure deployment audit history")
