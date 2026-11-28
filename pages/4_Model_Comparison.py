@@ -13,9 +13,7 @@ st.set_page_config(
     layout="wide",
 )
 
-API_URL = st.secrets.get(
-    "API_URL", os.getenv("API_URL", "")
-).rstrip("/")
+API_URL = st.secrets.get("API_URL", os.getenv("API_URL", "")).rstrip("/")
 
 TOKEN = st.secrets.get(
     "MONITORING_TOKEN",
@@ -49,13 +47,9 @@ def load_comparison(
         with urlopen(request, timeout=60) as response:
             return json.load(response)
     except HTTPError as exc:
-        raise RuntimeError(
-            f"Comparison API returned HTTP {exc.code}"
-        ) from exc
+        raise RuntimeError(f"Comparison API returned HTTP {exc.code}") from exc
     except (URLError, TimeoutError, OSError) as exc:
-        raise RuntimeError(
-            "Unable to reach the comparison API"
-        ) from exc
+        raise RuntimeError("Unable to reach the comparison API") from exc
 
 
 def display_metric(
@@ -86,10 +80,7 @@ st.caption(
 )
 
 if not API_URL or not TOKEN:
-    st.error(
-        "Configure API_URL and MONITORING_TOKEN "
-        "in Streamlit Secrets."
-    )
+    st.error("Configure API_URL and MONITORING_TOKEN in Streamlit Secrets.")
     st.stop()
 
 with st.form("comparison_form"):
@@ -147,10 +138,7 @@ if submitted:
         candidate["predictions"],
     )
 
-    if (
-        baseline["predictions"] == 0
-        or candidate["predictions"] == 0
-    ):
+    if baseline["predictions"] == 0 or candidate["predictions"] == 0:
         st.warning(
             "At least one model has no recorded predictions "
             "in this observation window. Some metrics "
@@ -224,20 +212,12 @@ if submitted:
     distribution = pd.DataFrame(
         {
             version_a: {
-                "Mean churn probability": baseline[
-                    "mean_probability"
-                ],
-                "Predicted churn rate": baseline[
-                    "predicted_churn_rate"
-                ],
+                "Mean churn probability": baseline["mean_probability"],
+                "Predicted churn rate": baseline["predicted_churn_rate"],
             },
             version_b: {
-                "Mean churn probability": candidate[
-                    "mean_probability"
-                ],
-                "Predicted churn rate": candidate[
-                    "predicted_churn_rate"
-                ],
+                "Mean churn probability": candidate["mean_probability"],
+                "Predicted churn rate": candidate["predicted_churn_rate"],
             },
         }
     )

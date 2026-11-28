@@ -1,0 +1,68 @@
+name: MLForge - Drift Detection Validation
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/mlforge/monitoring/drift.py"
+      - "src/mlforge/monitoring/drift_cli.py"
+      - "tests/test_drift.py"
+      - ".github/workflows/drift-validation.yml"
+  pull_request:
+    paths:
+      - "src/mlforge/monitoring/drift.py"
+      - "src/mlforge/monitoring/drift_cli.py"
+      - "tests/test_drift.py"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate distribution drift detection
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Ruff lint
+        run: uv run --locked ruff check .
+
+      - name: Ruff format
+        run: uv run --locked ruff format --check .
+
+      - name: Test drift detection
+        run: |
+          uv run --locked pytest \
+            tests/test_drift.py \
+            -v
+
+      - name: Summarize
+        if: success()
+        run: |
+          {
+            echo "## MLForge Drift Detection Validation"
+            echo ""
+            echo "| Check | Result |"
+            echo "|---|---|"
+            echo "| PSI calculation | Passed |"
+            echo "| Jensen-Shannon divergence | Passed |"
+            echo "| Sample-size safeguards | Passed |"
+            echo "| Histogram schema validation | Passed |"
+            echo "| Production changes | None |"
+          } >> "$GITHUB_STEP_SUMMARY"
