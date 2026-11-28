@@ -36,19 +36,14 @@ def get_latest_model_version() -> str:
 
     if pinned:
         if not VERSION_PATTERN.fullmatch(pinned):
-            raise ValueError(
-                f"Invalid MLFORGE_MODEL_VERSION: {pinned}"
-            )
+            raise ValueError(f"Invalid MLFORGE_MODEL_VERSION: {pinned}")
         return pinned
 
     candidates = []
     page = 1
 
     while True:
-        url = (
-            f"https://api.github.com/repos/{REPO}/releases"
-            f"?per_page=100&page={page}"
-        )
+        url = f"https://api.github.com/repos/{REPO}/releases?per_page=100&page={page}"
 
         request = Request(
             url,
@@ -68,9 +63,7 @@ def get_latest_model_version() -> str:
             raise
 
         if not isinstance(batch, list):
-            raise RuntimeError(
-                "Unexpected GitHub releases response"
-            )
+            raise RuntimeError("Unexpected GitHub releases response")
 
         for release in batch:
             version = release.get("tag_name", "")
@@ -86,16 +79,13 @@ def get_latest_model_version() -> str:
             assets = {
                 asset["name"]
                 for asset in release.get("assets", [])
-                if isinstance(asset, dict)
-                and isinstance(asset.get("name"), str)
+                if isinstance(asset, dict) and isinstance(asset.get("name"), str)
             }
 
             if not REQUIRED_ASSETS.issubset(assets):
                 continue
 
-            version_tuple = tuple(
-                int(part) for part in match.groups()
-            )
+            version_tuple = tuple(int(part) for part in match.groups())
 
             candidates.append((version_tuple, version))
 
@@ -105,8 +95,6 @@ def get_latest_model_version() -> str:
         page += 1
 
     if not candidates:
-        raise RuntimeError(
-            "No valid MLForge model release found"
-        )
+        raise RuntimeError("No valid MLForge model release found")
 
     return max(candidates)[1]

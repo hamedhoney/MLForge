@@ -15,9 +15,7 @@ logger = logging.getLogger(__name__)
 
 REPO = "hamedhoney/MLForge"
 
-MODEL_DIR = Path(
-    os.getenv("MLFORGE_MODEL_DIR", "artifacts/tuning")
-)
+MODEL_DIR = Path(os.getenv("MLFORGE_MODEL_DIR", "artifacts/tuning"))
 
 REQUIRED_FILES = (
     "best_model.joblib",
@@ -42,8 +40,7 @@ def _download(url: str) -> bytes:
     except HTTPError as exc:
         if exc.code in (403, 429):
             raise RuntimeError(
-                "GitHub release download was rate-limited "
-                "or access was denied"
+                "GitHub release download was rate-limited or access was denied"
             ) from exc
         raise
 
@@ -64,9 +61,7 @@ def _parse_checksums(content: bytes) -> dict[str, str]:
         parts = line.split(maxsplit=1)
 
         if len(parts) != 2:
-            raise ValueError(
-                "Invalid checksum manifest entry"
-            )
+            raise ValueError("Invalid checksum manifest entry")
 
         digest, filename = parts
         filename = filename.lstrip("*")
@@ -83,9 +78,7 @@ def _parse_checksums(content: bytes) -> dict[str, str]:
             raise ValueError("Invalid artifact filename")
 
         if filename in checksums:
-            raise ValueError(
-                f"Duplicate checksum entry: {filename}"
-            )
+            raise ValueError(f"Duplicate checksum entry: {filename}")
 
         checksums[filename] = digest.lower()
 
@@ -103,34 +96,23 @@ def download_model() -> str:
     """
     version = get_latest_model_version()
 
-    base_url = (
-        f"https://github.com/{REPO}"
-        f"/releases/download/{version}"
-    )
+    base_url = f"https://github.com/{REPO}/releases/download/{version}"
 
     logger.info(
         "Downloading MLForge model release %s",
         version,
     )
 
-    manifest = _download(
-        f"{base_url}/SHA256SUMS.txt"
-    )
+    manifest = _download(f"{base_url}/SHA256SUMS.txt")
 
-    expected_manifest = os.getenv(
-        "MLFORGE_MANIFEST_SHA256"
-    )
+    expected_manifest = os.getenv("MLFORGE_MANIFEST_SHA256")
 
     if expected_manifest:
         if not SHA256_PATTERN.fullmatch(expected_manifest):
-            raise ValueError(
-                "Invalid manifest SHA-256 configuration"
-            )
+            raise ValueError("Invalid manifest SHA-256 configuration")
 
         if _sha256(manifest) != expected_manifest.lower():
-            raise ValueError(
-                "Release manifest checksum verification failed"
-            )
+            raise ValueError("Release manifest checksum verification failed")
 
     checksums = _parse_checksums(manifest)
 
@@ -140,20 +122,14 @@ def download_model() -> str:
         expected = checksums.get(filename)
 
         if expected is None:
-            raise ValueError(
-                f"Missing checksum for {filename}"
-            )
+            raise ValueError(f"Missing checksum for {filename}")
 
-        content = _download(
-            f"{base_url}/{filename}"
-        )
+        content = _download(f"{base_url}/{filename}")
 
         actual = _sha256(content)
 
         if actual != expected:
-            raise ValueError(
-                f"Checksum verification failed: {filename}"
-            )
+            raise ValueError(f"Checksum verification failed: {filename}")
 
         verified_files[filename] = content
 
@@ -162,9 +138,7 @@ def download_model() -> str:
             filename,
         )
 
-    metadata = json.loads(
-        verified_files["metadata.json"]
-    )
+    metadata = json.loads(verified_files["metadata.json"])
 
     if not isinstance(metadata, dict):
         raise ValueError("Invalid model metadata")
@@ -174,22 +148,15 @@ def download_model() -> str:
     if (
         not isinstance(features, list)
         or not features
-        or not all(
-            isinstance(feature, str) and feature
-            for feature in features
-        )
+        or not all(isinstance(feature, str) and feature for feature in features)
         or len(features) != len(set(features))
     ):
-        raise ValueError(
-            "Invalid model feature schema"
-        )
+        raise ValueError("Invalid model feature schema")
 
     threshold = float(metadata["threshold"])
 
     if not math.isfinite(threshold) or not 0 <= threshold <= 1:
-        raise ValueError(
-            "Invalid model threshold"
-        )
+        raise ValueError("Invalid model threshold")
 
     MODEL_DIR.mkdir(
         parents=True,
