@@ -12,6 +12,7 @@ from mlforge.api.schemas import (
     PredictionResponse,
 )
 from mlforge.api.service import ModelService
+from mlforge.monitoring.comparison import router as comparison_router
 from mlforge.monitoring.storage import TelemetryStore
 from mlforge.monitoring.telemetry import InferenceTelemetry
 from mlforge.registry.deployment_history import DeploymentHistoryReader
@@ -80,10 +81,15 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="MLForge API",
-    description="Customer churn prediction with persistent monitoring",
+    description=(
+        "Customer churn prediction with persistent monitoring, "
+        "model comparison, and deployment auditing"
+    ),
     version="0.4.0",
     lifespan=lifespan,
 )
+
+app.include_router(comparison_router)
 
 
 def get_service(request: Request) -> ModelService:
