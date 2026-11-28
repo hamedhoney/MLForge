@@ -4,21 +4,35 @@ on:
   workflow_dispatch:
     inputs:
       model_version:
-        description: "Candidate model release"
+        description: "Published model release to validate"
         required: true
-        default: "v0.3.1"
+        default: "v0.4.4"
         type: string
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: mlforge-promotion-dry-run
+  cancel-in-progress: false
+
+env:
+  API_URL: https://mlforge-api-xhej.onrender.com
 
 jobs:
   dry-run:
     name: Validate promotion prerequisites
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: Validate model version
         env:
           MODEL_VERSION: ${{ inputs.model_version }}
@@ -26,36 +40,84 @@ jobs:
           set -euo pipefail
 
           if ! [[ "$MODEL_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Invalid model version"
+            echo "::error::Invalid model version"
             exit 1
           fi
 
-      - name: Verify GitHub Release assets
+      - name: Download published release
         env:
           GH_TOKEN: ${{ github.token }}
           MODEL_VERSION: ${{ inputs.model_version }}
         run: |
           set -euo pipefail
 
-          gh release view "$MODEL_VERSION" \
+          mkdir -p release
+
+          gh release download "$MODEL_VERSION" \
             --repo "$GITHUB_REPOSITORY" \
-            --json assets \
-            --jq '.assets[].name' > assets.txt
+            --dir release
 
           for asset in \
             best_model.joblib \
             metadata.json \
+            metrics.json \
+            provenance.json \
+            confidence_intervals.json \
+            quality_report.json \
+            promotion_evidence.json \
+            model_manifest.json \
             SHA256SUMS.txt
           do
-            grep -Fxq "$asset" assets.txt || {
-              echo "Missing artifact: $asset"
+            test -s "release/$asset" || {
+              echo "::error::Missing release artifact: $asset"
               exit 1
             }
           done
 
-          echo "Required model artifacts found."
+          (
+            cd release
+            sha256sum --check SHA256SUMS.txt
+          )
 
-      - name: Inspect Render deployment configuration
+      - name: Verify training and quality-gate runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          TRAINING_RUN=$(jq -r \
+            '.training_run_id' release/model_manifest.json)
+
+          QUALITY_RUN=$(jq -r \
+            '.quality_gate_run_id' release/model_manifest.json)
+
+          [[ "$TRAINING_RUN" =~ ^[0-9]+$ ]]
+          [[ "$QUALITY_RUN" =~ ^[0-9]+$ ]]
+
+          gh run view "$TRAINING_RUN" \
+            --repo "$GITHUB_REPOSITORY" \
+            --json conclusion,headSha,headBranch,event,workflowName \
+            > training-run.json
+
+          gh run view "$QUALITY_RUN" \
+            --repo "$GITHUB_REPOSITORY" \
+            --json conclusion,headSha,headBranch,event,workflowName \
+            > quality-run.json
+
+          mkdir -p original-evidence
+
+          gh run download "$QUALITY_RUN" \
+            --repo "$GITHUB_REPOSITORY" \
+            --name mlforge-quality-report \
+            --dir original-evidence
+
+          cmp release/quality_report.json \
+            original-evidence/quality_report.json
+
+          cmp release/promotion_evidence.json \
+            original-evidence/promotion_evidence.json
+
+      - name: Inspect Render service
         env:
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
           RENDER_SERVICE_ID: ${{ secrets.RENDER_SERVICE_ID }}
@@ -63,7 +125,7 @@ jobs:
           set -euo pipefail
 
           test -n "$RENDER_API_KEY"
-          test -n "$RENDER_SERVICE_ID"
+          [[ "$RENDER_SERVICE_ID" =~ ^srv- ]]
 
           curl --fail-with-body --silent --show-error \
             --max-time 30 \
@@ -71,47 +133,279 @@ jobs:
             "https://api.render.com/v1/services/$RENDER_SERVICE_ID" \
             -o render-service.json
 
-          jq -r '{
-            id,
-            name,
-            type,
-            serviceDetails: {
-              url: .serviceDetails.url
-            }
-          }' render-service.json
+          curl --fail-with-body --silent --show-error \
+            --max-time 30 \
+            -H "Authorization: Bearer $RENDER_API_KEY" \
+            "https://api.render.com/v1/services/$RENDER_SERVICE_ID/env-vars" \
+            -o render-env.json
 
-      - name: Verify production model version
+          jq -e '
+            type == "array" and
+            any(.[];
+              .envVar.key == "MLFORGE_MODEL_VERSION"
+            )
+          ' render-env.json > /dev/null
+
+      - name: Inspect production API
         run: |
           set -euo pipefail
 
           curl --fail-with-body --silent --show-error \
+            --retry 3 \
             --max-time 90 \
-            "https://mlforge-api-xhej.onrender.com/model/info" \
-            -o model-info.json
+            "$API_URL/health" \
+            -o health.json
 
-          jq -e '.model_version != null' model-info.json
+          curl --fail-with-body --silent --show-error \
+            --retry 3 \
+            --max-time 90 \
+            "$API_URL/model/info" \
+            -o production.json
 
-          echo "Currently deployed model:"
-          jq -r '.model_version' model-info.json
+      - name: Verify promotion evidence and deployment state
+        id: verify
+        env:
+          MODEL_VERSION: ${{ inputs.model_version }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          def load(path):
+              return json.loads(
+                  Path(path).read_text(encoding="utf-8")
+              )
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          manifest = load("release/model_manifest.json")
+          evidence = load("release/promotion_evidence.json")
+          report = load("release/quality_report.json")
+          training = load("training-run.json")
+          quality = load("quality-run.json")
+          health = load("health.json")
+          production = load("production.json")
+          render_env = load("render-env.json")
+
+          candidate = evidence["candidate"]
+          champion = evidence["champion"]
+          evaluation = evidence["evaluation"]
+
+          version = os.environ["MODEL_VERSION"]
+          commit = candidate["training_commit"]
+
+          with Path("release/best_model.joblib").open("rb") as source:
+              model_hash = hashlib.file_digest(
+                  source, "sha256"
+              ).hexdigest()
+
+          require(
+              manifest["release_version"] == version,
+              "Release version mismatch",
+          )
+          require(
+              manifest["file_sha256"]["best_model.joblib"]
+              == model_hash,
+              "Manifest checksum mismatch",
+          )
+          require(
+              candidate["model_sha256"] == model_hash,
+              "Candidate checksum mismatch",
+          )
+          require(
+              manifest["promotion"]["candidate_model_sha256"]
+              == model_hash,
+              "Promotion checksum mismatch",
+          )
+          require(
+              manifest["promotion"]["quality_gate_passed"] is True,
+              "Quality gate not approved",
+          )
+          require(
+              report["passed"] is True,
+              "Quality report failed",
+          )
+          require(
+              evaluation["quality_gate_passed"] is True,
+              "Promotion evidence failed",
+          )
+          require(
+              isinstance(evaluation["checks"], dict)
+              and bool(evaluation["checks"])
+              and all(
+                  value is True
+                  for value in evaluation["checks"].values()
+              ),
+              "Quality checks failed",
+          )
+
+          for evidence_key, report_key in (
+              ("checks", "checks"),
+              ("candidate_metrics", "candidate"),
+              ("champion_metrics", "champion"),
+              ("paired_bootstrap_95ci", "paired_bootstrap_95ci"),
+          ):
+              require(
+                  evaluation[evidence_key] == report[report_key],
+                  f"Evidence mismatch: {evidence_key}",
+              )
+
+          require(
+              manifest["promotion"]["champion_version"]
+              == champion["version"],
+              "Champion mismatch in release manifest",
+          )
+          require(
+              manifest["training_git_commit"] == commit,
+              "Training commit mismatch",
+          )
+          require(
+              candidate["training_run_id"]
+              == int(manifest["training_run_id"]),
+              "Training run ID mismatch",
+          )
+          require(
+              evaluation["run_id"]
+              == int(manifest["quality_gate_run_id"]),
+              "Quality-gate run ID mismatch",
+          )
+          require(
+              evaluation["workflow"]
+              == "MLForge - Model Quality Gate",
+              "Unexpected evidence workflow",
+          )
+
+          for run, workflow in (
+              (training, "MLForge - Cloud Training"),
+              (quality, "MLForge - Model Quality Gate"),
+          ):
+              require(
+                  run["conclusion"] == "success",
+                  f"{workflow} did not succeed",
+              )
+              require(
+                  run["workflowName"] == workflow,
+                  "Unexpected workflow identity",
+              )
+              require(
+                  run["headSha"] == commit,
+                  "Workflow commit mismatch",
+              )
+              require(
+                  run["event"] == "workflow_dispatch",
+                  "Unexpected workflow event",
+              )
+              require(
+                  run["headBranch"] == "main",
+                  "Workflow was not run on main",
+              )
+
+          remote = subprocess.check_output(
+              [
+                  "git",
+                  "ls-remote",
+                  "origin",
+                  f"refs/tags/{version}",
+                  f"refs/tags/{version}^{{}}",
+              ],
+              text=True,
+          )
+
+          refs = {
+              ref: sha
+              for sha, ref in (
+                  line.split()
+                  for line in remote.splitlines()
+              )
+          }
+
+          tag_ref = f"refs/tags/{version}"
+
+          require(
+              tag_ref in refs,
+              "Release tag missing",
+          )
+          require(
+              refs.get(f"{tag_ref}^{{}}", refs[tag_ref])
+              == commit,
+              "Release tag commit mismatch",
+          )
+
+          require(
+              health.get("status") == "ready"
+              and health.get("model_loaded") is True,
+              "Production API not ready",
+          )
+
+          configured_versions = [
+              item["envVar"].get("value")
+              for item in render_env
+              if isinstance(item, dict)
+              and isinstance(item.get("envVar"), dict)
+              and item["envVar"].get("key")
+              == "MLFORGE_MODEL_VERSION"
+          ]
+
+          require(
+              len(configured_versions) == 1,
+              "Invalid Render model configuration",
+          )
+
+          configured = configured_versions[0]
+          running = production.get("model_version")
+
+          require(
+              configured == running,
+              "Render configuration and running model differ",
+          )
+
+          if running == champion["version"]:
+              state = "eligible_for_promotion"
+          elif running == version:
+              state = "already_deployed"
+          else:
+              state = "champion_mismatch"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"candidate={version}\n")
+              output.write(
+                  f"champion={champion['version']}\n"
+              )
+              output.write(f"current={running}\n")
+              output.write(f"state={state}\n")
+
+          print("Candidate:", version)
+          print("Evaluated champion:", champion["version"])
+          print("Configured production:", configured)
+          print("Running production:", running)
+          print("Promotion state:", state)
+          PY
 
       - name: Summarize dry run
         env:
-          CANDIDATE: ${{ inputs.model_version }}
+          CANDIDATE: ${{ steps.verify.outputs.candidate }}
+          CHAMPION: ${{ steps.verify.outputs.champion }}
+          CURRENT: ${{ steps.verify.outputs.current }}
+          STATE: ${{ steps.verify.outputs.state }}
         run: |
-          set -euo pipefail
-
-          CURRENT=$(jq -r '.model_version' model-info.json)
-
           {
             echo "## MLForge Model Promotion Dry Run"
             echo ""
             echo "| Property | Value |"
             echo "|---|---|"
             echo "| Candidate model | $CANDIDATE |"
-            echo "| Current model | $CURRENT |"
-            echo "| Release assets | Verified present |"
+            echo "| Evaluated champion | $CHAMPION |"
+            echo "| Current production model | $CURRENT |"
+            echo "| Promotion state | $STATE |"
+            echo "| Release checksums | Verified |"
+            echo "| Training provenance | Verified |"
+            echo "| Quality-gate evidence | Verified |"
             echo "| Render API access | Verified |"
             echo "| Deployment performed | No |"
-            echo ""
-            echo "This dry run does not establish quality-gate approval."
+            echo "| Neon audit writes | None |"
           } >> "$GITHUB_STEP_SUMMARY"
