@@ -14,7 +14,7 @@ from mlforge.api.schemas import (
 from mlforge.api.service import ModelService
 from mlforge.monitoring.storage import TelemetryStore
 from mlforge.monitoring.telemetry import InferenceTelemetry
-from mlforge.registry.deployment_audit import DeploymentAuditStore
+from mlforge.registry.deployment_history import DeploymentHistoryReader
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +38,7 @@ def get_database_url() -> str | None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize the model and optional persistent telemetry."""
+    """Initialize model, telemetry, and read-only audit history."""
     app.state.model_service = None
     app.state.model_error = None
     app.state.telemetry = InferenceTelemetry()
@@ -56,34 +56,28 @@ async def lifespan(app: FastAPI):
 
     if database_url:
         try:
-            store = TelemetryStore(database_url)
-
-            # Schema initialization is performed separately
-            # through the init-database GitHub Actions workflow.
-            app.state.telemetry_store = store
-
+            app.state.telemetry_store = TelemetryStore(database_url)
             logger.info("Persistent telemetry storage configured")
         except Exception:
             logger.exception("Failed to configure telemetry storage")
-    else:
-        logger.warning("DATABASE_URL not configured; using in-memory telemetry")
 
-    # Reuse the existing Neon connection for read-only audit endpoints.
-    # Database schema is managed by migrations, not API startup.
-    if database_url:
         try:
-            app.state.deployment_audit_store = DeploymentAuditStore(database_url)
-            logger.info("Deployment audit history storage configured")
+            app.state.deployment_audit_store = DeploymentHistoryReader(database_url)
+            logger.info("Deployment history reader configured")
         except Exception:
-            logger.exception("Could not configure deployment audit history")
+            logger.exception("Failed to configure deployment history")
+    else:
+        logger.warning("DATABASE_URL not configured; persistent storage unavailable")
 
     try:
         yield
     finally:
-        store = app.state.telemetry_store
-        if store is not None:
-            store.close()
+        telemetry_store = app.state.telemetry_store
         audit_store = app.state.deployment_audit_store
+
+        if telemetry_store is not None:
+            telemetry_store.close()
+
         if audit_store is not None:
             audit_store.close()
 
@@ -120,6 +114,23 @@ def get_model_version(service: ModelService) -> str:
     return str(version)
 
 
+def require_monitoring_token(token: str | None) -> None:
+    """Authenticate requests to monitoring endpoints."""
+    expected = os.getenv("MLFORGE_MONITORING_TOKEN")
+
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail="Monitoring access not configured",
+        )
+
+    if not token or not secrets.compare_digest(token, expected):
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden",
+        )
+
+
 def record_persistent_prediction(
     request: Request,
     *,
@@ -149,7 +160,7 @@ def _predict_and_record(
     customers: list[CustomerFeatures],
     request: Request,
 ) -> list[PredictionResponse]:
-    """Execute inference and record individual prediction events."""
+    """Execute inference and record prediction telemetry."""
     collector: InferenceTelemetry = request.app.state.telemetry
 
     try:
@@ -171,7 +182,6 @@ def _predict_and_record(
     if not results:
         return results
 
-    # Allocate batch execution time across returned predictions.
     per_prediction_latency = latency_ms / len(results)
 
     for result in results:
@@ -206,7 +216,7 @@ def health(request: Request):
 
 @app.get("/model/info")
 def model_info(request: Request):
-    """Return model information."""
+    """Return loaded model information."""
     service = get_service(request)
 
     return {
@@ -248,23 +258,8 @@ def monitoring_summary(
     x_monitoring_token: str | None = Header(default=None),
     days: int = 30,
 ):
-    """Return authenticated historical inference statistics."""
-    expected = os.getenv("MLFORGE_MONITORING_TOKEN")
-
-    if not expected:
-        raise HTTPException(
-            status_code=503,
-            detail="Monitoring access not configured",
-        )
-
-    if not x_monitoring_token or not secrets.compare_digest(
-        x_monitoring_token,
-        expected,
-    ):
-        raise HTTPException(
-            status_code=403,
-            detail="Forbidden",
-        )
+    """Return authenticated inference statistics."""
+    require_monitoring_token(x_monitoring_token)
 
     if not 1 <= days <= 365:
         raise HTTPException(
@@ -284,7 +279,6 @@ def monitoring_summary(
                 **summary,
                 "process_error_count": collector.summary()["error_count"],
             }
-
         except Exception:
             logger.exception("Failed to retrieve persistent telemetry summary")
 
@@ -294,13 +288,57 @@ def monitoring_summary(
     }
 
 
-def require_monitoring_token(token: str | None) -> None:
-    """Enforce the existing monitoring token on audit endpoints."""
-    expected = os.getenv("MLFORGE_MONITORING_TOKEN")
-    if not expected:
-        raise HTTPException(status_code=503, detail="Monitoring access not configured")
-    if not token or not secrets.compare_digest(token, expected):
-        raise HTTPException(status_code=403, detail="Forbidden")
+@app.get("/monitoring/history")
+def monitoring_history(
+    request: Request,
+    x_monitoring_token: str | None = Header(default=None),
+    days: int = 30,
+    model_version: str | None = None,
+):
+    """Return authenticated daily inference aggregates."""
+    require_monitoring_token(x_monitoring_token)
+
+    if not 1 <= days <= 365:
+        raise HTTPException(
+            status_code=422,
+            detail="days must be between 1 and 365",
+        )
+
+    if model_version is not None and (not model_version or len(model_version) > 64):
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid model version",
+        )
+
+    store = getattr(request.app.state, "telemetry_store", None)
+
+    if store is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Persistent telemetry unavailable",
+        )
+
+    try:
+        result = store.history(
+            days=days,
+            model_version=model_version,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        logger.exception("Failed to retrieve inference history")
+        raise HTTPException(
+            status_code=503,
+            detail="Inference history unavailable",
+        ) from exc
+
+    return {
+        "source": "persistent_database",
+        **result,
+    }
 
 
 @app.get("/monitoring/deployments")
@@ -309,25 +347,40 @@ def deployment_history(
     x_monitoring_token: str | None = Header(default=None),
     limit: int = 50,
 ):
-    """Return authenticated, read-only deployment audit history."""
+    """Return deployment history including historical provenance."""
     require_monitoring_token(x_monitoring_token)
+
     if not 1 <= limit <= 100:
-        raise HTTPException(status_code=422, detail="limit must be between 1 and 100")
-    store = getattr(request.app.state, "deployment_audit_store", None)
+        raise HTTPException(
+            status_code=422,
+            detail="limit must be between 1 and 100",
+        )
+
+    store = getattr(
+        request.app.state,
+        "deployment_audit_store",
+        None,
+    )
+
     if store is None:
         raise HTTPException(
-            status_code=503, detail="Deployment audit storage unavailable"
+            status_code=503,
+            detail="Deployment audit storage unavailable",
         )
+
     try:
-        return {
-            "source": "persistent_database",
-            "deployments": store.history(limit=limit),
-        }
+        deployments = store.history(limit=limit)
     except Exception as exc:
         logger.exception("Failed to retrieve deployment history")
         raise HTTPException(
-            status_code=503, detail="Deployment history unavailable"
+            status_code=503,
+            detail="Deployment history unavailable",
         ) from exc
+
+    return {
+        "source": "persistent_database",
+        "deployments": deployments,
+    }
 
 
 @app.get("/monitoring/deployments/{run_id}/events")
@@ -336,22 +389,48 @@ def deployment_events(
     request: Request,
     x_monitoring_token: str | None = Header(default=None),
 ):
-    """Return authenticated audit events for a GitHub workflow run."""
+    """Return authenticated deployment lifecycle events."""
     require_monitoring_token(x_monitoring_token)
+
     if run_id <= 0:
-        raise HTTPException(status_code=422, detail="Invalid run ID")
-    store = getattr(request.app.state, "deployment_audit_store", None)
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid run ID",
+        )
+
+    store = getattr(
+        request.app.state,
+        "deployment_audit_store",
+        None,
+    )
+
     if store is None:
         raise HTTPException(
-            status_code=503, detail="Deployment audit storage unavailable"
+            status_code=503,
+            detail="Deployment audit storage unavailable",
         )
+
     try:
         events = store.events(run_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
     except Exception as exc:
         logger.exception("Failed to retrieve deployment events")
         raise HTTPException(
-            status_code=503, detail="Deployment events unavailable"
+            status_code=503,
+            detail="Deployment events unavailable",
         ) from exc
+
     if not events:
-        raise HTTPException(status_code=404, detail="No deployment events found")
-    return {"github_run_id": run_id, "events": events}
+        raise HTTPException(
+            status_code=404,
+            detail="No deployment events found",
+        )
+
+    return {
+        "github_run_id": run_id,
+        "events": events,
+    }
