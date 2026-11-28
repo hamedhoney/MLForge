@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       promotion_run_id:
-        description: "Original successful promotion run ID"
+        description: "Original successful promotion run"
         required: true
         default: "46180672914"
         type: string
@@ -13,6 +13,11 @@ on:
         required: true
         default: "v0.4.4"
         type: string
+      write:
+        description: "Write verified historical record to Neon"
+        required: true
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -23,8 +28,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  verify:
-    name: Verify original deployment evidence
+  backfill:
+    name: Verify and optionally write historical audit
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -48,22 +53,17 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
-      - name: Validate inputs
+      - name: Retrieve immutable evidence
         env:
+          GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.promotion_run_id }}
           VERSION: ${{ inputs.model_version }}
+        shell: bash
         run: |
           set -euo pipefail
 
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
           [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-
-      - name: Download original promotion metadata
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.promotion_run_id }}
-        run: |
-          set -euo pipefail
 
           gh run view "$RUN_ID" \
             --repo "$GITHUB_REPOSITORY" \
@@ -74,12 +74,11 @@ jobs:
             "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/approvals" \
             > approvals.json
 
-      - name: Download published model manifest
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.model_version }}
-        run: |
-          set -euo pipefail
+          gh run view "$RUN_ID" \
+            --repo "$GITHUB_REPOSITORY" \
+            --log > promotion.log
+
+          test -s promotion.log
 
           mkdir -p historical-release
 
@@ -90,210 +89,48 @@ jobs:
 
           test -s historical-release/model_manifest.json
 
-      - name: Retrieve original deployment logs
+      - name: Verify and optionally write audit
         env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.promotion_run_id }}
-        run: |
-          set -euo pipefail
-
-          gh run view "$RUN_ID" \
-            --repo "$GITHUB_REPOSITORY" \
-            --log > promotion.log
-
-          test -s promotion.log
-
-      - name: Verify historical evidence
-        id: evidence
-        env:
+          MLFORGE_AUDIT_DATABASE_URL: ${{ secrets.MLFORGE_AUDIT_DATABASE_URL }}
           RUN_ID: ${{ inputs.promotion_run_id }}
           VERSION: ${{ inputs.model_version }}
-        run: |
-          python - <<'PY'
-          import json
-          import os
-          import re
-          from pathlib import Path
-
-          def load(path):
-              return json.loads(
-                  Path(path).read_text(encoding="utf-8")
-              )
-
-          def require(condition, message):
-              if not condition:
-                  raise SystemExit(message)
-
-          run = load("promotion-run.json")
-          manifest = load(
-              "historical-release/model_manifest.json"
-          )
-          approvals = load("approvals.json")
-          logs = Path("promotion.log").read_text(
-              encoding="utf-8",
-              errors="replace",
-          )
-
-          version = os.environ["VERSION"]
-          run_id = int(os.environ["RUN_ID"])
-
-          require(
-              run.get("conclusion") == "success",
-              "Original promotion was not successful",
-          )
-          require(
-              run.get("workflowName")
-              == "MLForge - Promote Model",
-              "Unexpected workflow",
-          )
-          require(
-              run.get("event") == "workflow_dispatch",
-              "Unexpected trigger",
-          )
-          require(
-              run.get("headBranch") == "main",
-              "Promotion was not run on main",
-          )
-
-          require(
-              manifest.get("release_version") == version,
-              "Release version mismatch",
-          )
-
-          champion = manifest["promotion"][
-              "champion_version"
-          ]
-
-          require(
-              re.fullmatch(r"v\d+\.\d+\.\d+", champion),
-              "Invalid champion version",
-          )
-
-          require(
-              manifest["promotion"][
-                  "quality_gate_passed"
-              ] is True,
-              "Release quality gate not passed",
-          )
-
-          require(
-              isinstance(approvals, list),
-              "Unexpected approval response",
-          )
-
-          reviewers = []
-
-          for approval in approvals:
-              if not isinstance(approval, dict):
-                  continue
-
-              if approval.get("state") != "approved":
-                  continue
-
-              environments = approval.get(
-                  "environments", []
-              )
-
-              if not any(
-                  isinstance(env, dict)
-                  and env.get("name") == "production"
-                  for env in environments
-              ):
-                  continue
-
-              user = approval.get("user") or {}
-              login = user.get("login")
-
-              if isinstance(login, str) and login:
-                  reviewers.append(login)
-
-          require(
-              bool(reviewers),
-              "No verified production approval found",
-          )
-
-          # Match actual runtime log output, not source code
-          # echoed by GitHub Actions.
-          success_pattern = re.compile(
-              r"^.*SUCCESS: production model verified:\s*"
-              + re.escape(version)
-              + r"\s*$",
-              re.MULTILINE,
-          )
-
-          require(
-              success_pattern.search(logs) is not None,
-              "Original deployment success marker missing",
-          )
-
-          deployment_ids = re.findall(
-              r"Verified deployment ID:\s*(dep-[A-Za-z0-9-]+)",
-              logs,
-          )
-
-          require(
-              len(set(deployment_ids)) == 1,
-              "Could not establish unique deployment ID",
-          )
-
-          deployment_id = deployment_ids[0]
-
-          print("Historical promotion run:", run_id)
-          print("Candidate:", version)
-          print("Previous champion:", champion)
-          print("Reviewer:", reviewers[-1])
-          print("Render deployment:", deployment_id)
-          print("Historical deployment evidence verified")
-
-          with open(
-              os.environ["GITHUB_OUTPUT"],
-              "a",
-              encoding="utf-8",
-          ) as output:
-              output.write(f"candidate={version}\n")
-              output.write(f"champion={champion}\n")
-              output.write(
-                  f"deployment_id={deployment_id}\n"
-              )
-              output.write(
-                  f"reviewer={reviewers[-1]}\n"
-              )
-          PY
-
-      - name: Preview historical audit
-        env:
-          RUN_ID: ${{ inputs.promotion_run_id }}
+          WRITE: ${{ inputs.write }}
+        shell: bash
         run: |
           set -euo pipefail
+
+          args=(
+            --run-id "$RUN_ID"
+            --version "$VERSION"
+            --repository "$GITHUB_REPOSITORY"
+            --manifest historical-release/model_manifest.json
+            --run-json promotion-run.json
+            --approvals approvals.json
+            --logs promotion.log
+          )
+
+          if [[ "$WRITE" == "true" ]]; then
+            args+=(--write)
+          fi
 
           uv run --locked python \
             -m mlforge.registry.historical_backfill \
-            --run-id "$RUN_ID" \
-            --manifest historical-release/model_manifest.json \
-            --run-json promotion-run.json
+            "${args[@]}"
 
-      - name: Summarize verified evidence
+      - name: Summarize
+        if: success()
         env:
           RUN_ID: ${{ inputs.promotion_run_id }}
-          CANDIDATE: ${{ steps.evidence.outputs.candidate }}
-          CHAMPION: ${{ steps.evidence.outputs.champion }}
-          REVIEWER: ${{ steps.evidence.outputs.reviewer }}
-          DEPLOYMENT_ID: ${{ steps.evidence.outputs.deployment_id }}
+          VERSION: ${{ inputs.model_version }}
+          WRITE: ${{ inputs.write }}
         run: |
           {
-            echo "## MLForge Historical Deployment Verification"
+            echo "## MLForge Historical Backfill"
             echo ""
             echo "| Property | Value |"
             echo "|---|---|"
-            echo "| Model | $CANDIDATE |"
-            echo "| Previous champion | $CHAMPION |"
             echo "| Original run | $RUN_ID |"
-            echo "| Production reviewer | $REVIEWER |"
-            echo "| Render deployment | $DEPLOYMENT_ID |"
-            echo "| Original workflow | Verified |"
-            echo "| Release quality gate | Verified |"
-            echo "| Original approval | Verified |"
-            echo "| Deployment success marker | Verified |"
-            echo "| Neon writes | None |"
-            echo "| Render changes | None |"
+            echo "| Model | $VERSION |"
+            echo "| Write requested | $WRITE |"
+            echo "| Render deployment | None |"
           } >> "$GITHUB_STEP_SUMMARY"
