@@ -1,0 +1,103 @@
+
+name: MLForge - Scheduled Production Monitoring
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 */6 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mlforge-scheduled-monitoring
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    name: Evaluate production monitoring rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      API_URL: https://mlforge-api-xhej.onrender.com
+      MONITORING_TOKEN: ${{ secrets.MLFORGE_MONITORING_TOKEN }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Evaluate monitoring rules
+        run: |
+          set -euo pipefail
+
+          uv run --locked python \
+            -m mlforge.monitoring.scheduled_check \
+            --output monitoring-report.json
+
+      - name: Upload monitoring report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mlforge-scheduled-monitoring
+          path: monitoring-report.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Summarize monitoring
+        if: success()
+        run: |
+          set -euo pipefail
+
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(
+              Path("monitoring-report.json").read_text(
+                  encoding="utf-8"
+              )
+          )
+
+          with open(
+              __import__("os").environ["GITHUB_STEP_SUMMARY"],
+              "a",
+              encoding="utf-8",
+          ) as output:
+              output.write(
+                  "## MLForge Scheduled Monitoring\n\n"
+              )
+              output.write("| Property | Value |\n")
+              output.write("|---|---|\n")
+              output.write(
+                  f"| Model | {report['model_version']} |\n"
+              )
+              output.write(
+                  f"| Sample count | {report['sample_count']} |\n"
+              )
+              output.write(
+                  f"| Alerts | {report['alert_count']} |\n"
+              )
+              output.write(
+                  f"| Skipped rules | "
+                  f"{len(report['skipped_rules'])} |\n"
+              )
+              output.write(
+                  "| Observation window | "
+                  "Previous completed UTC day |\n"
+              )
+              output.write(
+                  "| Production changes | None |\n"
+              )
+          PY
