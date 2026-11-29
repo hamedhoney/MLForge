@@ -18,7 +18,7 @@ def collect_production_histograms(
     days: int = 30,
     end_at: datetime | None = None,
 ) -> dict:
-    """Read aggregate feature counts for a completed UTC window."""
+    """Read aggregate feature counts for completed UTC days."""
     if not VERSION_PATTERN.fullmatch(model_version):
         raise ValueError("Invalid model version")
 
@@ -26,10 +26,10 @@ def collect_production_histograms(
         raise ValueError("days must be between 1 and 365")
 
     now = end_at or datetime.now(UTC)
+
     if now.tzinfo is None:
         raise ValueError("end_at must be timezone-aware")
 
-    # Exclude the current, incomplete UTC day.
     end_day = now.astimezone(UTC).date()
     start_day = end_day - timedelta(days=days)
 
@@ -40,23 +40,35 @@ def collect_production_histograms(
     )
 
     try:
+        # SQLite has no default "public" schema.
+        # Production PostgreSQL uses public.feature_histogram_counts.
+        if engine.dialect.name == "sqlite":
+            table_name = "feature_histogram_counts"
+        elif engine.dialect.name == "postgresql":
+            table_name = "public.feature_histogram_counts"
+        else:
+            raise ValueError("Unsupported database dialect")
+
+        # table_name is selected from fixed trusted constants.
+        query = text(
+            f"""
+            SELECT
+                feature_name,
+                bin_index,
+                SUM(count) AS observations
+            FROM {table_name}
+            WHERE model_version = :version
+              AND observation_day >= :start_day
+              AND observation_day < :end_day
+            GROUP BY feature_name, bin_index
+            ORDER BY feature_name, bin_index
+            """
+        )
+
         with engine.connect() as connection:
             rows = (
                 connection.execute(
-                    text(
-                        """
-                    SELECT
-                        feature_name,
-                        bin_index,
-                        SUM(count) AS observations
-                    FROM public.feature_histogram_counts
-                    WHERE model_version = :version
-                      AND observation_day >= :start_day
-                      AND observation_day < :end_day
-                    GROUP BY feature_name, bin_index
-                    ORDER BY feature_name, bin_index
-                    """
-                    ),
+                    query,
                     {
                         "version": model_version,
                         "start_day": start_day,
@@ -66,6 +78,7 @@ def collect_production_histograms(
                 .mappings()
                 .all()
             )
+
     finally:
         engine.dispose()
 
@@ -101,8 +114,6 @@ def collect_production_histograms(
 
         counts[index] = value
 
-    # Every successfully recorded prediction should contribute
-    # one observation to each configured feature.
     totals = {name: sum(data["counts"]) for name, data in features.items()}
 
     if len(set(totals.values())) > 1:
@@ -157,7 +168,11 @@ def evaluate_feature_drift(
 
 def save_report(report: dict, output: Path) -> None:
     """Write a reproducible JSON report."""
-    output.parent.mkdir(parents=True, exist_ok=True)
+    output.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
     output.write_text(
         json.dumps(report, indent=2) + "\n",
         encoding="utf-8",
