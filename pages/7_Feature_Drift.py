@@ -3,7 +3,7 @@ import json
 import os
 import zipfile
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 import pandas as pd
 import streamlit as st
@@ -27,7 +27,10 @@ st.write("Token length:", len(GITHUB_TOKEN))
 
 
 def github_request(url: str) -> bytes:
-    """Download data from the GitHub API."""
+    """Download GitHub API data and safely follow artifact redirects."""
+    from urllib.parse import urlsplit
+    from urllib.request import HTTPRedirectHandler, build_opener
+
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "MLForge-Drift-Dashboard",
@@ -37,19 +40,41 @@ def github_request(url: str) -> bytes:
     if GITHUB_TOKEN:
         headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
 
+    class SafeRedirectHandler(HTTPRedirectHandler):
+        """Remove authentication when redirecting to artifact storage."""
+
+        def redirect_request(
+            self,
+            req,
+            fp,
+            code,
+            msg,
+            headers,
+            newurl,
+        ):
+            redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+
+            if redirected is not None:
+                original_host = urlsplit(req.full_url).hostname
+                new_host = urlsplit(newurl).hostname
+
+                if original_host != new_host:
+                    redirected.remove_header("Authorization")
+
+            return redirected
+
+    opener = build_opener(SafeRedirectHandler())
+
     request = Request(url, headers=headers)
 
     try:
-        with urlopen(request, timeout=60) as response:
+        with opener.open(request, timeout=60) as response:
             return response.read()
     except HTTPError as exc:
-        from urllib.parse import urlsplit
-
         endpoint = urlsplit(url).path
-
         raise RuntimeError(f"GitHub HTTP {exc.code} at {endpoint}") from exc
     except (URLError, TimeoutError, OSError) as exc:
-        raise RuntimeError("GitHub API unavailable") from exc
+        raise RuntimeError("GitHub artifact download unavailable") from exc
 
 
 def github_json(url: str) -> dict:
