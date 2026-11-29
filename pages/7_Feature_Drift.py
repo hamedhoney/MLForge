@@ -23,6 +23,7 @@ GITHUB_TOKEN = st.secrets.get(
     os.getenv("GITHUB_TOKEN", ""),
 )
 
+
 def github_request(url: str) -> bytes:
     """Download GitHub API data and safely follow artifact redirects."""
     from urllib.parse import urlsplit
