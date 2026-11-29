@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   drift:
-    name: Evaluate production feature drift
+    name: Evaluate and persist production feature drift
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -99,6 +99,18 @@ jobs:
             --production-output reports/production-histograms.json \
             --report-output reports/feature-drift.json
 
+      - name: Persist drift evaluation
+        env:
+          RUN_ID: ${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          uv run --locked python \
+            -m mlforge.monitoring.persist_drift \
+            --report reports/feature-drift.json \
+            --run-id "$RUN_ID"
+
       - name: Upload drift evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -131,6 +143,7 @@ jobs:
               output.write("## MLForge Feature Drift\n\n")
               output.write("| Property | Value |\n")
               output.write("|---|---|\n")
+
               for label, key in (
                   ("Model", "model_version"),
                   ("Reference samples", "reference_sample_count"),
@@ -143,5 +156,7 @@ jobs:
                   output.write(
                       f"| {label} | {report[key]} |\n"
                   )
-              output.write("| Production changes | None |\n")
+
+              output.write("| Neon history | Persisted |\n")
+              output.write("| Render changes | None |\n")
           PY
