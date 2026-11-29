@@ -1,222 +1,271 @@
 # MLForge
 
-### End-to-End MLOps Platform for Automated Training, Deployment, Monitoring & Model Governance
+### End-to-End MLOps Platform | Training, Deployment, Monitoring & Model Governance
 
-[![Cloud Training](https://github.com/hamedhoney/MLForge/actions/workflows/train.yml/badge.svg)](https://github.com/hamedhoney/MLForge/actions/workflows/train.yml)
-[![API Validation](https://github.com/hamedhoney/MLForge/actions/workflows/api.yml/badge.svg)](https://github.com/hamedhoney/MLForge/actions/workflows/api.yml)
-[![Model Monitoring](https://github.com/hamedhoney/MLForge/actions/workflows/monitor.yml/badge.svg)](https://github.com/hamedhoney/MLForge/actions/workflows/monitor.yml)
+[Live Dashboard](https://mlforge-new.streamlit.app/) ·
+[Production API](https://mlforge-api-xhej.onrender.com/model/info) ·
+[GitHub Actions](https://github.com/hamedhoney/MLForge/actions) ·
+[Model Releases](https://github.com/hamedhoney/MLForge/releases)
 
-**[Live Demo](https://mlforge-new.streamlit.app/)** | **[Model Releases](https://github.com/hamedhoney/MLForge/releases)** | **[GitHub Actions](https://github.com/hamedhoney/MLForge/actions)**
+MLForge is an end-to-end machine learning engineering project that demonstrates how to train, evaluate, release, deploy, monitor, and govern machine learning models using reproducible cloud workflows.
 
-## Overview
+The project uses customer churn prediction as its application, but its primary focus is the **engineering infrastructure surrounding machine learning models**.
 
-MLForge is a cloud-based MLOps project demonstrating the machine learning lifecycle, from data ingestion and experimentation to inference, monitoring, and model governance.
+## Highlights
 
-The system trains customer churn prediction models using GitHub Actions, tracks experiments with MLflow, optimizes models with Optuna, generates SHAP explanations, and serves predictions through a public Streamlit dashboard.
+- Cloud-based model training with Python 3.12 and uv
+- Optuna hyperparameter optimization and MLflow experiment tracking
+- Calibrated XGBoost inference through FastAPI
+- Versioned GitHub Releases with SHA-256 artifact verification
+- Champion–challenger evaluation and model quality gates
+- Human-approved production promotion to Render
+- Persistent inference telemetry and deployment auditing in Neon PostgreSQL
+- Scheduled monitoring and incident-management workflows
+- Production feature histogram collection and statistical drift detection
+- Interactive Streamlit dashboards
+- GitHub Actions CI/CD with Ruff and pytest
 
-MLForge also implements statistical drift detection, reproducible champion–challenger experiments, and configurable model quality gates.
-
-**All model training and evaluation run in cloud environments. Local development is limited to source-code editing and Git operations.**
-
-## System Architecture
+## Architecture
 
 ```mermaid
 flowchart TD
-    A[GitHub Repository] --> B[GitHub Actions]
-    B --> C[KaggleHub Dataset Ingestion]
-    C --> D[Data Validation and Preprocessing]
-    D --> E[Model Training]
-    E --> F[Optuna Optimization]
-    F --> G[MLflow Experiment Tracking]
-    F --> H[SHAP and Evaluation Reports]
-    F --> I[Model Quality Gates]
-    I --> J[Versioned GitHub Release]
-    J --> K[Streamlit Community Cloud]
-    K --> L[Interactive Predictions]
+    A[Kaggle Dataset] --> B[Validation and Provenance]
+    B --> C[Training and Optuna]
+    C --> D[Calibration and Evaluation]
+    D --> E[Quality Gate]
+    E --> F[GitHub Model Release]
+    F --> G[Manual Production Approval]
+    G --> H[Render FastAPI]
 
-    C --> M[Simulated Data Drift Monitoring]
-    M --> N[Monitoring Report]
-    N --> K
+    I[Streamlit Dashboard] --> H
+    H --> J[Neon PostgreSQL]
+
+    J --> K[Scheduled Monitoring]
+    J --> L[Feature Drift Detection]
+
+    K --> M[Monitoring Reports and Alerts]
+    L --> N[Drift Reports]
+
+    M --> O[GitHub Issues]
+    N --> P[Drift Dashboard]
 ```
 
-## Key Features
+## Technology Stack
 
-| Capability | Implementation |
+| Layer | Technologies |
 |---|---|
-| Automated cloud training | GitHub Actions |
-| Dataset ingestion | KaggleHub |
-| Reproducible environments | uv and lockfile |
-| Feature preprocessing | scikit-learn Pipelines |
-| Model training | Logistic Regression, Random Forest, XGBoost |
-| Hyperparameter optimization | Optuna |
-| Experiment tracking | MLflow with SQLite |
+| Language | Python 3.12 |
+| Data | pandas, NumPy, KaggleHub |
+| Machine learning | scikit-learn, XGBoost |
+| Optimization | Optuna |
+| Experiment tracking | MLflow |
 | Explainability | SHAP |
-| Inference API | FastAPI |
-| Container validation | Docker and GitHub Actions |
-| Live application | Streamlit Community Cloud |
-| Model versioning | GitHub Releases and SHA-256 |
-| Data drift detection | KS and chi-square tests |
-| Model governance | Quality gates and champion–challenger comparison |
+| API | FastAPI, Pydantic |
+| Frontend | Streamlit |
+| Database | Neon PostgreSQL, SQLAlchemy |
+| Deployment | Render, Docker |
+| CI/CD | GitHub Actions |
+| Quality | pytest, Ruff |
+| Dependency management | uv |
 
 ## Dataset
 
-MLForge uses the public IBM Telco Customer Churn dataset, downloaded automatically using KaggleHub.
+MLForge uses the IBM Telco Customer Churn dataset.
 
-- Dataset: 7,043 customer records
+- Source: [Kaggle](https://www.kaggle.com/datasets/blastchar/telco-customer-churn)
+- Records: 7,043
 - Input features: 19
-- Target: Customer churn (Yes/No)
-- Dataset source: [IBM Telco Customer Churn](https://www.kaggle.com/datasets/blastchar/telco-customer-churn)
+- Target: Customer churn
+- Dataset integrity: SHA-256 verification
 
-The preprocessing pipeline handles missing numerical values, scales numerical features, and encodes categorical features. Preprocessing is fitted within each training fold to avoid validation leakage.
+The training workflow uses a reproducible stratified train/test split. Preprocessing and model fitting are performed using scikit-learn pipelines.
 
-## Deployed Model
+## Model Training
 
-The deployed `v0.1.0` model is an Optuna-tuned XGBoost classifier with an independently optimized decision threshold.
+The training pipeline includes:
 
-| Metric | Result |
-|---|---:|
-| ROC-AUC | 0.8458 |
-| PR-AUC | 0.6678 |
-| F1 score | 0.6341 |
-| Recall | 0.7299 |
-| Classification threshold | 0.33 |
+1. Downloading and verifying the dataset.
+2. Validating the input schema.
+3. Creating stratified training and evaluation partitions.
+4. Optimizing models with Optuna.
+5. Calibrating predicted probabilities.
+6. Optimizing the classification threshold.
+7. Evaluating held-out performance.
+8. Generating SHAP explanations.
+9. Saving model artifacts and provenance.
 
-These results were measured on the project's Day 3 evaluation split and should be interpreted as exploratory benchmark results rather than external production validation.
+Training runs in GitHub Actions.
 
-## Champion–Challenger Experiment
+## Production Model
 
-MLForge also compares retrained XGBoost and Logistic Regression configurations on identical records.
+The verified production release is:
 
-Each model independently selects its decision threshold using out-of-fold training predictions.
+| Property | Value |
+|---|---|
+| Model | XGBoost |
+| Version | v0.4.4 |
+| Decision threshold | 0.25 |
+| Input features | 19 |
+| Serving framework | FastAPI |
+| Hosting | Render |
 
-### Illustrative Business-Cost Optimization
+The production model version is independently verified through `/model/info`.
 
-The experiment assumes:
+Model accuracy metrics should be taken from the corresponding published evaluation artifacts rather than inferred from production telemetry.
 
-- False positive cost: $20
-- False negative cost: $150
+## Model Governance
 
-| Model | Cost-optimized threshold | Recall | Estimated total cost |
-|---|---:|---:|---:|
-| XGBoost | 0.09 | 95.45% | $13,350 |
-| Logistic Regression | 0.29 | 92.25% | $13,670 |
+MLForge uses a governed champion–challenger workflow.
 
-Under these hypothetical assumptions, XGBoost produces the lower estimated classification cost.
+```mermaid
+flowchart TD
+    A[Candidate Model] --> B[Release Verification]
+    B --> C[Quality Gate]
+    C --> D{Passed?}
+    D -->|No| E[Reject Candidate]
+    D -->|Yes| F[Production Approval]
+    F --> G{Approved?}
+    G -->|No| H[No Deployment]
+    G -->|Yes| I[Render Deployment]
+    I --> J[Production Verification]
+    J --> K[Deployment Audit]
+```
 
-These experimental results do not represent the deployed `v0.1.0` model and are not evidence of realized business savings.
+Production promotion requires manual approval through the protected GitHub environment.
 
-## Model Monitoring
+The deployment audit records provenance, reviewer information, model versions, and Render deployment identifiers.
 
-MLForge demonstrates data drift detection through a reproducible simulated distribution shift.
+## Production Monitoring
 
-The monitoring pipeline:
+MLForge records inference telemetry including:
 
-1. Downloads the public dataset.
-2. Creates reference and comparison partitions.
-3. Applies documented synthetic changes.
-4. Runs statistical distribution tests.
-5. Applies Benjamini–Hochberg multiple-testing correction.
-6. Publishes a JSON report through GitHub Actions.
-7. Displays the report in Streamlit.
+- Model version
+- Prediction latency
+- Predicted churn probability
+- Binary prediction
+- UTC timestamp
 
-The current demonstration flagged 4 of 19 monitored features, including tenure, monthly charges, contract type, and gender.
+Telemetry is persisted in Neon PostgreSQL.
 
-**Monitoring is simulated and does not represent real production customer traffic.**
+The monitoring system also supports scheduled rule evaluation, insufficient-data reporting, and alert history.
 
-## Run Cloud Training
+Production monitoring metrics do not establish predictive accuracy without ground-truth outcomes.
 
-1. Open the repository's [GitHub Actions](https://github.com/hamedhoney/MLForge/actions).
-2. Select **MLForge - Cloud Training**.
-3. Click **Run workflow**.
-4. Wait for the training and optimization jobs.
-5. Download the generated model and evaluation artifacts.
+## Feature Drift Detection
 
-No local model training is required.
+MLForge supports two complementary drift approaches.
 
-## Run Locally (Optional)
+**Statistical tests**
+- Kolmogorov–Smirnov tests for numerical features
+- Chi-square tests for categorical features
+- Benjamini–Hochberg multiple-testing correction
 
-For developers who want to run the project locally:
+**Histogram-based monitoring**
+- Population Stability Index (PSI)
+- Jensen–Shannon divergence
+- Fixed feature bins
+- Training-reference distributions
+- Minimum sample requirements
+
+Six production features are currently monitored using aggregated histograms.
+
+Drift results are classified as:
+
+- `stable`
+- `warning`
+- `critical`
+- `insufficient_data`
+
+Insufficient sample coverage is never interpreted as evidence of model stability.
+
+## Dashboards
+
+The Streamlit application includes:
+
+| Dashboard | Purpose |
+|---|---|
+| Customer Churn Prediction | Interactive inference |
+| Model Monitoring | Production inference statistics |
+| Deployment History | Model promotion audit trail |
+| Model Comparison | Cross-version telemetry comparison |
+| Monitoring Alerts | Alert and evaluation history |
+| Feature Drift | Reference-versus-production distributions |
+| Drift History | Historical drift evaluations |
+
+[Open the live application](https://mlforge-new.streamlit.app/)
+
+## Cloud-First Development
+
+MLForge is designed to support development without local model training.
+
+To run cloud training:
+
+1. Open GitHub Actions.
+2. Select `MLForge - Cloud Training`.
+3. Run the workflow.
+4. Review the training results.
+5. Download the generated evaluation artifacts.
+
+Automated workflows handle testing, model evaluation, release verification, and monitoring.
+
+## Local Development (Optional)
 
 ```bash
 git clone https://github.com/hamedhoney/MLForge.git
 cd MLForge
-uv sync
+uv sync --locked
+uv run --locked pytest -q
 ```
 
-Run tests:
+Local training is optional.
 
-```bash
-uv run pytest -q
-```
+## Reproducibility
 
-Run baseline training:
+Reproducibility is supported through:
 
-```bash
-uv run python -m mlforge.train
-```
+- Pinned Python version
+- uv dependency lockfile
+- Dataset SHA-256 verification
+- Fixed training random seed
+- Versioned model artifacts
+- Recorded training provenance
+- GitHub Actions execution history
+- Model quality-gate evidence
 
-Run optimization:
+Exact numerical reproducibility may still depend on operating system, library implementations, and hardware.
 
-```bash
-uv run python -m mlforge.tune
-```
+## Security and Governance
 
-The deployed Streamlit app additionally requires access to the approved model release and matching checksum configuration.
+The platform uses:
 
-## Repository Structure
+- Protected production approval
+- Authenticated monitoring endpoints
+- GitHub Actions secrets
+- Database roles
+- Model artifact checksum verification
+- Auditable deployment records
 
-```text
-MLForge/
-├── .github/workflows/
-│   ├── train.yml
-│   ├── api.yml
-│   ├── monitor.yml
-│   ├── challenger.yml
-│   ├── quality-gate.yml
-│   └── release-model.yml
-├── src/mlforge/
-│   ├── api/
-│   ├── data/
-│   ├── models/
-│   ├── monitoring/
-│   ├── deployment.py
-│   ├── train.py
-│   └── tune.py
-├── tests/
-├── docs/
-├── streamlit_app.py
-├── pyproject.toml
-├── uv.lock
-├── Dockerfile
-└── README.md
-```
+MLForge is an engineering demonstration, not a certified production security system.
+
+## Current Limitations
+
+- The training dataset is public and relatively small.
+- Real production inference traffic is limited.
+- Production ground-truth churn labels are unavailable.
+- Feature drift monitoring requires sufficient observations.
+- Feature histograms are aggregate counts, not unique-customer totals.
+- Repeated inference requests may contribute repeated observations.
+- Some historical model evaluations used different experimental splits.
+- Full automated retraining and advanced reliability hardening remain future work.
 
 ## Documentation
 
-- [System Architecture](docs/architecture.md)
-- [Modeling and Evaluation Methodology](docs/methodology.md)
-- [Cloud Deployment Guide](docs/deployment.md)
-
-## Limitations
-
-- The dataset is public and relatively small.
-- Historical experiments used different evaluation splits.
-- Later experiments reused a dataset whose results had already been examined.
-- Business-cost assumptions are hypothetical.
-- Data drift monitoring uses simulated distribution shifts.
-- No real-world labeled production feedback is available.
-- Passing quality gates does not automatically authorize deployment.
-- Free hosting resources and availability may change.
-
-## Technology Stack
-
-**Machine Learning:** Python, pandas, NumPy, scikit-learn, XGBoost, Optuna, SHAP
-
-**MLOps:** MLflow, GitHub Actions, uv, Docker, GitHub Releases
-
-**Serving:** FastAPI, Pydantic, Streamlit
-
-**Monitoring:** SciPy, pandas, statistical drift tests
+- [Architecture](docs/ARCHITECTURE.md)
+- [Reproducibility](docs/REPRODUCIBILITY.md)
+- [MLOps Lifecycle](docs/MLOPS_LIFECYCLE.md)
+- [Model Card](docs/MODEL_CARD.md)
+- [Deployment and Operations](docs/DEPLOYMENT_OPERATIONS.md)
+- [Portfolio Case Study](docs/CASE_STUDY.md)
 
 ## License
 
@@ -224,4 +273,4 @@ MIT
 
 ---
 
-MLForge is an educational and portfolio project demonstrating reproducible ML engineering, deployment, monitoring, and model governance.
+MLForge is an educational and portfolio-oriented MLOps project demonstrating reproducible machine learning, production inference, monitoring, and governed model deployment.

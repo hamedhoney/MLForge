@@ -1,83 +1,49 @@
-# MLForge — System Architecture
+# MLForge System Architecture
 
-## Overview
+## Purpose
 
-MLForge separates machine learning development into six layers: data ingestion, training, experiment tracking, model governance, inference, and monitoring.
+MLForge separates data ingestion, training, model governance, serving, and monitoring into distinct cloud workflows. The system emphasizes reproducibility, auditable releases, and manual production authorization.
 
-## 1. Data Ingestion
+## Components
 
-**Source:** IBM Telco Customer Churn via KaggleHub.
+| Component | Responsibility |
+|---|---|
+| `mlforge.data.loader` | KaggleHub download, dataset validation, optional SHA-256 verification |
+| `mlforge.train` and `mlforge.tune` | Training, Optuna optimization, calibration and evaluation |
+| MLflow | Experiment parameters, metrics and artifacts |
+| GitHub Releases | Versioned model artifacts, checksums and provenance |
+| GitHub Actions | CI, quality gates, monitoring, promotion |
+| FastAPI on Render | Schema-validated inference and monitoring endpoints |
+| Neon PostgreSQL | Inference telemetry, deployment audits, feature histograms, monitoring and drift history |
+| Streamlit | User-facing predictions and monitoring visualizations |
 
-The data loader downloads the public dataset on the GitHub-hosted runner, validates required columns, checks customer identifiers, converts `TotalCharges` to numeric, and separates features from labels.
+## Data flow
 
-The current implementation downloads the latest available dataset version. Pinning the dataset version and recording its checksum are recommended reproducibility improvements.
+```mermaid
+flowchart LR
+    A[Dataset] --> B[Training]
+    B --> C[Model artifacts]
+    C --> D[Quality gate]
+    D --> E[Release]
+    E --> F[Manual approval]
+    F --> G[FastAPI]
+    G --> H[Neon]
+    H --> I[Monitoring and drift]
+    I --> J[Streamlit]
+```
 
-## 2. Training and Preprocessing
+## Serving
 
-Training uses scikit-learn Pipelines and ColumnTransformer.
+FastAPI exposes `/health`, `/model/info`, `/predict`, and `/predict/batch`. `/health` includes `model_loaded`; HTTP 200 alone does not establish model readiness. Model versions are pinned in production rather than discovered dynamically at each startup.
 
-Numerical features receive median imputation and standard scaling. Categorical features receive most-frequent imputation and one-hot encoding.
+## Monitoring
 
-Models include Logistic Regression, Random Forest, and XGBoost.
+Prediction telemetry includes timestamp, model version, latency, probability and binary prediction. Selected features are binned into daily aggregate counts rather than stored as raw feature values. Scheduled workflows compare training-reference histograms with completed-UTC-day production histograms.
 
-All preprocessing is fitted within the training pipeline to prevent leakage between cross-validation folds.
+## Governance
 
-## 3. Experiment Tracking
+The candidate model must pass release and quality checks, receive protected-environment manual approval, deploy to Render, and pass version/readiness verification. Deployment evidence is stored separately from inference telemetry.
 
-MLflow records model parameters, performance metrics, and experiment metadata.
+## Design principles and limitations
 
-GitHub Actions uses a temporary SQLite tracking database. The database and generated reports are uploaded as workflow artifacts.
-
-Because runners are ephemeral, these SQLite databases are individual experiment records rather than a persistent centralized tracking server.
-
-## 4. Model Optimization
-
-Optuna searches model hyperparameters using cross-validation.
-
-Decision thresholds are optimized using out-of-fold training predictions.
-
-The final fitted pipeline includes both preprocessing and classification components, allowing consistent inference.
-
-## 5. Model Governance
-
-The model quality-gate workflow compares champion and candidate models on identical evaluation records.
-
-Quality checks include minimum ROC-AUC, PR-AUC, recall, and maximum permitted performance regression.
-
-Passing the gate produces a report but does not automatically replace the deployed model.
-
-The initial quality-gate demonstration compared the champion against the same model artifact. Later experiments compared retrained model configurations.
-
-## 6. Model Storage and Deployment
-
-Approved model artifacts are published through versioned GitHub Releases.
-
-Each release contains the fitted model, metadata, and SHA-256 checksums.
-
-Streamlit downloads and verifies the approved artifacts before loading them for inference.
-
-The deployed application currently uses model release `v0.1.0`.
-
-A separate FastAPI service is validated through Docker-based integration checks in GitHub Actions. The public Streamlit application runs independently of that container.
-
-## 7. Monitoring
-
-The monitoring workflow creates a reproducible synthetic distribution shift from the public customer dataset.
-
-Numerical features are tested using the Kolmogorov–Smirnov test, and categorical features using chi-square tests.
-
-Benjamini–Hochberg correction is applied across feature-level tests.
-
-The monitoring report is published as a JSON release artifact and displayed in Streamlit.
-
-The current monitoring system does not collect real production traffic or actual customer outcomes.
-
-## 8. Security and Reliability
-
-Implemented controls include typed API request validation, model artifact checksum verification, automated tests, and restricted GitHub Actions permissions.
-
-Additional production requirements include authenticated prediction endpoints, artifact provenance verification, input rate limiting, dependency vulnerability scanning, and controlled release promotion.
-
-## Architecture Principles
-
-MLForge is designed around reproducibility, separation of training and inference, explicit model evaluation, measurable decision policies, and traceable model releases.
+Nonessential telemetry failures should not block successful inference. Training and production credentials are separate. Histogram counts represent inference observations, not unique customers. This is a demonstration architecture, not a validated high-availability or compliance-certified service.
