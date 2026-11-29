@@ -22,7 +22,8 @@ GITHUB_TOKEN = st.secrets.get(
     "GITHUB_TOKEN",
     os.getenv("GITHUB_TOKEN", ""),
 )
-
+st.write("GitHub token configured:", bool(GITHUB_TOKEN))
+st.write("Token length:", len(GITHUB_TOKEN))
 
 def github_request(url: str) -> bytes:
     """Download data from the GitHub API."""
