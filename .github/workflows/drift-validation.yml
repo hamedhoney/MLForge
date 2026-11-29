@@ -8,13 +8,13 @@ on:
     paths:
       - "src/mlforge/monitoring/drift.py"
       - "src/mlforge/monitoring/drift_cli.py"
-      - "tests/test_drift.py"
+      - "tests/test_distribution_drift.py"
       - ".github/workflows/drift-validation.yml"
   pull_request:
     paths:
       - "src/mlforge/monitoring/drift.py"
       - "src/mlforge/monitoring/drift_cli.py"
-      - "tests/test_drift.py"
+      - "tests/test_distribution_drift.py"
 
 permissions:
   contents: read
@@ -49,7 +49,7 @@ jobs:
       - name: Test drift detection
         run: |
           uv run --locked pytest \
-            tests/test_drift.py \
+            tests/test_distribution_drift.py \
             -v
 
       - name: Summarize
