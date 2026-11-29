@@ -96,10 +96,13 @@ def load_drift_report() -> tuple[dict, dict, dict]:
         with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
             names = bundle.namelist()
 
-            def read_json(filename: str) -> dict:
+            def read_json(
+                filename: str,
+                archive_names: tuple[str, ...] = tuple(names),
+            ) -> dict:
                 matches = [
                     name
-                    for name in names
+                    for name in archive_names
                     if name == filename or name.endswith("/" + filename)
                 ]
 
