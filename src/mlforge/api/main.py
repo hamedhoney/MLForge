@@ -13,6 +13,7 @@ from mlforge.api.schemas import (
 )
 from mlforge.api.service import ModelService
 from mlforge.monitoring.comparison import router as comparison_router
+from mlforge.monitoring.drift_history_api import router as drift_history_router
 from mlforge.monitoring.feature_collection import record_feature_distribution
 from mlforge.monitoring.feature_storage import FeatureHistogramStore
 from mlforge.monitoring.storage import TelemetryStore
@@ -107,6 +108,7 @@ app = FastAPI(
 )
 
 app.include_router(comparison_router)
+app.include_router(drift_history_router)
 
 
 def get_service(request: Request) -> ModelService:
