@@ -13,6 +13,8 @@ from mlforge.api.schemas import (
 )
 from mlforge.api.service import ModelService
 from mlforge.monitoring.comparison import router as comparison_router
+from mlforge.monitoring.feature_collection import record_feature_distribution
+from mlforge.monitoring.feature_storage import FeatureHistogramStore
 from mlforge.monitoring.storage import TelemetryStore
 from mlforge.monitoring.telemetry import InferenceTelemetry
 from mlforge.registry.deployment_history import DeploymentHistoryReader
@@ -39,12 +41,13 @@ def get_database_url() -> str | None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize model, telemetry, and deployment history."""
+    """Initialize model and persistent monitoring stores."""
     app.state.model_service = None
     app.state.model_error = None
     app.state.telemetry = InferenceTelemetry()
     app.state.telemetry_store = None
     app.state.deployment_audit_store = None
+    app.state.feature_histogram_store = None
 
     try:
         app.state.model_service = ModelService()
@@ -67,23 +70,37 @@ async def lifespan(app: FastAPI):
             logger.info("Deployment history reader configured")
         except Exception:
             logger.exception("Failed to configure deployment history")
+
+        try:
+            app.state.feature_histogram_store = FeatureHistogramStore(database_url)
+            logger.info("Feature histogram storage configured")
+        except Exception:
+            logger.exception("Failed to configure feature histogram storage")
     else:
         logger.warning("DATABASE_URL not configured; persistent storage unavailable")
 
     try:
         yield
     finally:
-        for name in ("telemetry_store", "deployment_audit_store"):
+        for name in (
+            "telemetry_store",
+            "deployment_audit_store",
+            "feature_histogram_store",
+        ):
             store = getattr(app.state, name, None)
+
             if store is not None:
-                store.close()
+                try:
+                    store.close()
+                except Exception:
+                    logger.exception("Failed to close %s", name)
 
 
 app = FastAPI(
     title="MLForge API",
     description=(
         "Customer churn prediction with persistent monitoring, "
-        "model comparison, and deployment auditing"
+        "model comparison, deployment auditing, and feature drift collection"
     ),
     version="0.4.0",
     lifespan=lifespan,
@@ -158,11 +175,34 @@ def record_persistent_prediction(
         logger.exception("Failed to persist inference telemetry")
 
 
+def record_prediction_features(
+    request: Request,
+    *,
+    model_version: str,
+    customer: CustomerFeatures,
+) -> None:
+    """Record only fixed feature-bin counts, never raw feature values."""
+    store = getattr(
+        request.app.state,
+        "feature_histogram_store",
+        None,
+    )
+
+    if store is None:
+        return
+
+    record_feature_distribution(
+        store,
+        model_version=model_version,
+        features=customer.model_dump(),
+    )
+
+
 def _predict_and_record(
     customers: list[CustomerFeatures],
     request: Request,
 ) -> list[PredictionResponse]:
-    """Execute inference and record prediction telemetry."""
+    """Execute inference and record telemetry and feature histograms."""
     collector: InferenceTelemetry = request.app.state.telemetry
 
     try:
@@ -186,7 +226,11 @@ def _predict_and_record(
 
     per_prediction_latency = latency_ms / len(results)
 
-    for result in results:
+    for customer, result in zip(
+        customers,
+        results,
+        strict=True,
+    ):
         collector.record(
             model_version=model_version,
             latency_ms=per_prediction_latency,
@@ -200,6 +244,12 @@ def _predict_and_record(
             latency_ms=per_prediction_latency,
             probability=result.churn_probability,
             prediction=result.prediction,
+        )
+
+        record_prediction_features(
+            request,
+            model_version=model_version,
+            customer=customer,
         )
 
     return results
