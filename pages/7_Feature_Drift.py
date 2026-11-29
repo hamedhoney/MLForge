@@ -25,6 +25,7 @@ GITHUB_TOKEN = st.secrets.get(
 st.write("GitHub token configured:", bool(GITHUB_TOKEN))
 st.write("Token length:", len(GITHUB_TOKEN))
 
+
 def github_request(url: str) -> bytes:
     """Download data from the GitHub API."""
     headers = {
@@ -42,7 +43,11 @@ def github_request(url: str) -> bytes:
         with urlopen(request, timeout=60) as response:
             return response.read()
     except HTTPError as exc:
-        raise RuntimeError(f"GitHub API returned HTTP {exc.code}") from exc
+        from urllib.parse import urlsplit
+
+        endpoint = urlsplit(url).path
+
+        raise RuntimeError(f"GitHub HTTP {exc.code} at {endpoint}") from exc
     except (URLError, TimeoutError, OSError) as exc:
         raise RuntimeError("GitHub API unavailable") from exc
 
