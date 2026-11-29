@@ -1,0 +1,147 @@
+name: MLForge - Production Feature Drift
+
+on:
+  workflow_dispatch:
+    inputs:
+      model_version:
+        description: "Published model version"
+        required: true
+        default: "v0.4.4"
+        type: string
+      days:
+        description: "Completed UTC days to evaluate"
+        required: true
+        default: "30"
+        type: string
+  schedule:
+    - cron: "37 3 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mlforge-feature-drift
+  cancel-in-progress: false
+
+jobs:
+  drift:
+    name: Evaluate production feature drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MLFORGE_AUDIT_DATABASE_URL: ${{ secrets.MLFORGE_AUDIT_DATABASE_URL }}
+      MLFORGE_DATASET_SHA256: "88be4b93fbe0cc83421af1c503794c97c342eca914c1576db7c276e61d61358a"
+      MODEL_VERSION: ${{ inputs.model_version || 'v0.4.4' }}
+      WINDOW_DAYS: ${{ inputs.days || '30' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Validate inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          [[ "$MODEL_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$WINDOW_DAYS" =~ ^[0-9]+$ ]]
+          (( WINDOW_DAYS >= 1 && WINDOW_DAYS <= 365 ))
+
+          test -n "$MLFORGE_AUDIT_DATABASE_URL"
+
+      - name: Download published model metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p release
+
+          gh release download "$MODEL_VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern metadata.json \
+            --pattern SHA256SUMS.txt \
+            --dir release
+
+          test -s release/metadata.json
+          test -s release/SHA256SUMS.txt
+
+          (
+            cd release
+            sha256sum --check --ignore-missing SHA256SUMS.txt
+          )
+
+      - name: Generate reference and evaluate drift
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          uv run --locked python \
+            -m mlforge.monitoring.feature_drift_cli \
+            --version "$MODEL_VERSION" \
+            --days "$WINDOW_DAYS" \
+            --metadata release/metadata.json \
+            --reference-output reports/feature-reference.json \
+            --production-output reports/production-histograms.json \
+            --report-output reports/feature-drift.json
+
+      - name: Upload drift evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mlforge-feature-drift
+          path: reports/
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Summarize
+        if: success()
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(
+              Path("reports/feature-drift.json").read_text(
+                  encoding="utf-8"
+              )
+          )
+
+          with open(
+              os.environ["GITHUB_STEP_SUMMARY"],
+              "a",
+              encoding="utf-8",
+          ) as output:
+              output.write("## MLForge Feature Drift\n\n")
+              output.write("| Property | Value |\n")
+              output.write("|---|---|\n")
+              for label, key in (
+                  ("Model", "model_version"),
+                  ("Reference samples", "reference_sample_count"),
+                  ("Production samples", "production_sample_count"),
+                  ("Status", "overall_status"),
+                  ("Critical features", "critical_count"),
+                  ("Warning features", "warning_count"),
+                  ("Insufficient features", "insufficient_data_count"),
+              ):
+                  output.write(
+                      f"| {label} | {report[key]} |\n"
+                  )
+              output.write("| Production changes | None |\n")
+          PY
